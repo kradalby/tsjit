@@ -12,6 +12,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
+	"tailscale.com/tailcfg"
 
 	"github.com/kradalby/tsjit/tailscaletest"
 )
@@ -554,6 +555,44 @@ func TestAskFindsAccessFromBeforeARestart(t *testing.T) {
 	require.True(t, r.Until.Equal(until))
 	require.Empty(t, r.ID)
 	require.Empty(t, f.told)
+}
+
+// slowRead lets something happen between reading Tailscale and using that.
+type slowRead struct {
+	Attributes
+
+	then func()
+}
+
+func (s *slowRead) Get(ctx context.Context, d tailcfg.StableNodeID) (map[Attribute]time.Time, error) {
+	on, err := s.Attributes.Get(ctx, d)
+	if then := s.then; then != nil {
+		s.then = nil
+		then()
+	}
+
+	return on, err
+}
+
+func TestAskWhileAnotherAskIsApproved(t *testing.T) {
+	f := newFixture(t)
+
+	var first Request
+
+	f.cfg.Attributes = &slowRead{Attributes: f.cfg.Attributes, then: func() {
+		first = f.ask(t)
+		_, err := f.Decide(t.Context(), first.ID, ada, half)
+		require.NoError(t, err)
+	}}
+
+	second := f.ask(t)
+	require.Equal(t, StateOpen, second.State)
+	require.Equal(t, first.ID, second.ID)
+	require.True(t, f.isSet())
+
+	got, err := f.Get(first.ID)
+	require.NoError(t, err)
+	require.Equal(t, StateOpen, got.State, "open, so not over")
 }
 
 // Someone removed the attribute in the admin console.
