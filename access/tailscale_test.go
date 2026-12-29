@@ -2,6 +2,7 @@ package access
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -57,6 +58,27 @@ func TestTailscaleGetFilters(t *testing.T) {
 	got, err := newTailscale(t, &api).Get(t.Context(), "n1")
 	require.NoError(t, err)
 	require.Equal(t, map[Attribute]time.Time{"custom:jitEndless": {}}, got)
+}
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// A device that left the tailnet must not look like an error for as long as it
+// had access.
+func TestTailscaleGetWithoutTheDevice(t *testing.T) {
+	ts, err := NewTailscale(TailscaleConfig{HTTP: &http.Client{Transport: roundTrip(func(*http.Request) (*http.Response, error) {
+		w := httptest.NewRecorder()
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.WriteString(`{"message":"not found"}`)
+
+		return w.Result(), nil
+	})}})
+	require.NoError(t, err)
+
+	got, err := ts.Get(t.Context(), "n1")
+	require.NoError(t, err)
+	require.Empty(t, got)
 }
 
 func TestTailscaleSetNeedsAnEnd(t *testing.T) {

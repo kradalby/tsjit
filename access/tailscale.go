@@ -93,6 +93,11 @@ func (t *Tailscale) Set(ctx context.Context, d tailcfg.StableNodeID, a Attribute
 // Get implements Attributes.
 func (t *Tailscale) Get(ctx context.Context, d tailcfg.StableNodeID) (map[Attribute]time.Time, error) {
 	res, err := t.devices.GetPostureAttributes(ctx, string(d))
+	if tailscale.IsNotFound(err) {
+		// The device left the tailnet, and took its attributes along.
+		return map[Attribute]time.Time{}, nil
+	}
+
 	if err != nil {
 		return nil, fmt.Errorf("reading attributes: %w", err)
 	}
