@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -610,10 +611,20 @@ func TestClose(t *testing.T) {
 	require.NoError(t, f.Close(t.Context(), box, "deploy", deploy.Attr, grace))
 }
 
-// noRights is a policy that has changed.
-type noRights struct{ Rights }
+// losable is a policy that takes the right to answer away.
+type losable struct {
+	Rights
 
-func (noRights) MayAnswer(context.Context, Person, Level) error { return ErrNotAllowed }
+	lost atomic.Bool
+}
+
+func (l *losable) MayAnswer(ctx context.Context, by Person, level Level) error {
+	if l.lost.Load() {
+		return ErrNotAllowed
+	}
+
+	return l.Rights.MayAnswer(ctx, by, level)
+}
 
 // An answer that waits for another one counts only if the right to it is still
 // there when its turn comes.
@@ -635,6 +646,8 @@ func TestRightLostInTheQueue(t *testing.T) {
 				second, err := f.Ask(t.Context(), box, "critical", "Reboot")
 				require.NoError(t, err)
 
+				rights := &losable{Rights: f.policy}
+				f.cfg.Rights = rights
 				f.api.Lose(http.MethodPost, true)
 
 				queued := make(chan error)
@@ -647,8 +660,7 @@ func TestRightLostInTheQueue(t *testing.T) {
 
 				synctest.Wait()
 
-				f.cfg.Rights = noRights{f.cfg.Rights}
-
+				rights.lost.Store(true)
 				require.ErrorIs(t, <-queued, ErrNotAllowed)
 			})
 		})
