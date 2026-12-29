@@ -1,0 +1,119 @@
+package access
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/url"
+	"time"
+
+	"tailscale.com/client/tailscale/v2"
+	"tailscale.com/tailcfg"
+)
+
+// maxComment is the API's limit.
+const maxComment = 200
+
+// Attributes is the part of the Tailscale API that tsjit uses. Set takes the
+// end time as an argument, so no caller can leave it out.
+type Attributes interface {
+	Set(ctx context.Context, d tailcfg.StableNodeID, a Attribute, until time.Time, comment string) error
+	// Get returns the attributes of tsjit that are on. A zero time has no end.
+	Get(ctx context.Context, d tailcfg.StableNodeID) (map[Attribute]time.Time, error)
+	Delete(ctx context.Context, d tailcfg.StableNodeID, a Attribute) error
+}
+
+// TailscaleConfig says how to reach the Tailscale API.
+type TailscaleConfig struct {
+	// ClientID and ClientSecret are of an OAuth client that may only write
+	// posture attributes.
+	ClientID, ClientSecret string
+	// BaseURL is empty for Tailscale itself.
+	BaseURL string
+	// HTTP takes the place of the OAuth client in tests.
+	HTTP *http.Client
+}
+
+// Tailscale sets attributes through the Tailscale API.
+type Tailscale struct{ devices *tailscale.DevicesResource }
+
+var _ Attributes = (*Tailscale)(nil)
+
+// NewTailscale returns a client of the Tailscale API.
+func NewTailscale(cfg TailscaleConfig) (*Tailscale, error) {
+	c := &tailscale.Client{HTTP: cfg.HTTP}
+
+	if cfg.HTTP == nil {
+		if cfg.ClientID == "" || cfg.ClientSecret == "" {
+			return nil, fmt.Errorf("%w: OAuth client without id or secret", ErrInvalid)
+		}
+
+		// Another way to log in, such as workload identity, goes here.
+		c.Auth = &tailscale.OAuth{
+			ClientID:     cfg.ClientID,
+			ClientSecret: cfg.ClientSecret,
+			Scopes:       []string{"devices:posture_attributes"},
+		}
+	}
+
+	if cfg.BaseURL != "" {
+		u, err := url.Parse(cfg.BaseURL)
+		if err != nil {
+			return nil, fmt.Errorf("parsing API URL: %w", err)
+		}
+
+		c.BaseURL = u
+	}
+
+	return &Tailscale{devices: c.Devices()}, nil
+}
+
+// Set implements Attributes.
+func (t *Tailscale) Set(ctx context.Context, d tailcfg.StableNodeID, a Attribute, until time.Time, comment string) error {
+	if !until.After(time.Now()) {
+		return fmt.Errorf("%w: attribute %s without an end", ErrInvalid, a)
+	}
+
+	if c := []rune(comment); len(c) > maxComment {
+		comment = string(c[:maxComment-1]) + "…"
+	}
+
+	err := t.devices.SetPostureAttribute(ctx, string(d), string(a), tailscale.DevicePostureAttributeRequest{
+		Value:   true,
+		Expiry:  tailscale.Time{Time: until.UTC()},
+		Comment: comment,
+	})
+	if err != nil {
+		return fmt.Errorf("setting %s: %w", a, err)
+	}
+
+	return nil
+}
+
+// Get implements Attributes.
+func (t *Tailscale) Get(ctx context.Context, d tailcfg.StableNodeID) (map[Attribute]time.Time, error) {
+	res, err := t.devices.GetPostureAttributes(ctx, string(d))
+	if err != nil {
+		return nil, fmt.Errorf("reading attributes: %w", err)
+	}
+
+	on := map[Attribute]time.Time{}
+
+	for key, value := range res.Attributes {
+		var a Attribute
+		if a.UnmarshalText([]byte(key)) == nil && value == true {
+			on[a] = res.Expiries[key].Time
+		}
+	}
+
+	return on, nil
+}
+
+// Delete implements Attributes.
+func (t *Tailscale) Delete(ctx context.Context, d tailcfg.StableNodeID, a Attribute) error {
+	if err := t.devices.DeletePostureAttribute(ctx, string(d), string(a)); err != nil {
+		return fmt.Errorf("deleting %s: %w", a, err)
+	}
+
+	return nil
+}

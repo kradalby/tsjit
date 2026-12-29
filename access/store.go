@@ -1,0 +1,518 @@
+package access
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"tailscale.com/tailcfg"
+)
+
+var (
+	// ErrNotAllowed means that the policy does not give the caller this.
+	ErrNotAllowed = errors.New("not allowed")
+	// ErrUnknown means that there is no such request, for example after a
+	// restart.
+	ErrUnknown = errors.New("unknown request")
+	// ErrDenied means that someone denied the same a short time ago.
+	ErrDenied = errors.New("denied")
+	// ErrTooMany means that the device has too many calls that wait.
+	ErrTooMany = errors.New("too many calls waiting")
+	// ErrAnswered means that the request no longer takes an answer.
+	ErrAnswered = errors.New("already answered")
+)
+
+const (
+	waitFor     = 12 * time.Hour
+	denyFor     = time.Hour
+	rememberFor = 24 * time.Hour
+	// maxWaits is per device, for all agents on it.
+	maxWaits = 16
+	// apiTimeout covers one answer: set, read back and, if need be, undo.
+	apiTimeout    = 30 * time.Second
+	notifyTimeout = 5 * time.Second
+)
+
+// Request is one ask for access and what became of it.
+type Request struct {
+	ID     RequestID
+	Device Device
+	Level  Level
+	Offer  Offer
+	Reason Reason
+	State  State
+	// Until is the end of this state, or for a state without one, when it
+	// began.
+	Until time.Time
+	// AnsweredBy is who approved or denied.
+	AnsweredBy Person
+}
+
+// OpenError says that an approval opened nothing, or that this is not certain.
+type OpenError struct {
+	Err error
+	// MayBeOpen means that tsjit could not confirm that nothing is open.
+	MayBeOpen bool
+}
+
+func (e *OpenError) Error() string { return "opening access: " + e.Err.Error() }
+
+func (e *OpenError) Unwrap() error { return e.Err }
+
+// Offers says what the policy lets a device ask for right now.
+type Offers interface {
+	Offer(ctx context.Context, d Device, l Level) (Offer, error)
+}
+
+// Notifier tells the approvers about a request.
+type Notifier interface {
+	Notify(ctx context.Context, r Request) error
+}
+
+// Config is what a Store needs. All of it is required.
+type Config struct {
+	Attributes Attributes
+	Offers     Offers
+	Notifier   Notifier
+	Registerer prometheus.Registerer
+	Log        *slog.Logger
+}
+
+// Store holds the requests, in memory only. What is open lives in Tailscale.
+type Store struct {
+	cfg     Config
+	metrics metrics
+
+	// answering lets one answer at a time reach Tailscale, so the first one
+	// is finished before the next one is judged. Taken before mu.
+	answering sync.Mutex
+
+	mu       sync.Mutex
+	requests map[RequestID]*entry
+	waits    map[tailcfg.StableNodeID]int
+}
+
+type entry struct {
+	Request
+
+	// answered is closed when somebody answers.
+	answered chan struct{}
+}
+
+type metrics struct {
+	requests, notifyErrors, tailscaleErrors prometheus.Counter
+	answers                                 *prometheus.CounterVec
+}
+
+// New returns an empty Store.
+func New(cfg Config) (*Store, error) {
+	if cfg.Attributes == nil || cfg.Offers == nil || cfg.Notifier == nil || cfg.Registerer == nil || cfg.Log == nil {
+		return nil, fmt.Errorf("%w: incomplete access.Config", ErrInvalid)
+	}
+
+	counter := func(name, help string) prometheus.Counter {
+		return prometheus.NewCounter(prometheus.CounterOpts{Namespace: "tsjit", Name: name, Help: help})
+	}
+	s := &Store{
+		cfg:      cfg,
+		requests: map[RequestID]*entry{},
+		waits:    map[tailcfg.StableNodeID]int{},
+		metrics: metrics{
+			requests:        counter("requests_total", "Requests that people were asked to answer."),
+			notifyErrors:    counter("notify_errors_total", "Requests that no notification was sent for."),
+			tailscaleErrors: counter("tailscale_errors_total", "Failures to open, close or read access in Tailscale."),
+			answers: prometheus.NewCounterVec(prometheus.CounterOpts{
+				Namespace: "tsjit", Name: "answers_total", Help: "Answers from people that took effect.",
+			}, []string{"answer"}),
+		},
+	}
+
+	for _, answer := range []string{"approve", "deny", "close"} {
+		s.metrics.answers.WithLabelValues(answer)
+	}
+
+	for _, c := range []prometheus.Collector{
+		s.metrics.requests, s.metrics.notifyErrors, s.metrics.tailscaleErrors, s.metrics.answers,
+	} {
+		if err := cfg.Registerer.Register(c); err != nil {
+			return nil, fmt.Errorf("registering metrics: %w", err)
+		}
+	}
+
+	return s, nil
+}
+
+// view is the request as it stands now: time moves some states on by itself.
+func (e *entry) view() Request {
+	r := e.Request
+	if !time.Now().Before(r.Until) {
+		switch r.State {
+		case StateWaiting:
+			r.State = StateExpired
+		case StateOpen:
+			r.State = StateEnded
+		case StateDenied, StateExpired, StateEnded:
+		}
+	}
+
+	return r
+}
+
+// find returns the live request of a device for a level, if there is one. The
+// caller holds mu.
+func (s *Store) find(d tailcfg.StableNodeID, l Level) *entry {
+	for _, e := range s.requests {
+		if e.Device.ID != d || e.Level != l {
+			continue
+		}
+
+		switch r := e.view(); r.State {
+		case StateWaiting, StateOpen:
+			return e
+		case StateDenied:
+			if time.Now().Before(r.Until) {
+				return e
+			}
+		case StateExpired, StateEnded:
+		}
+	}
+
+	return nil
+}
+
+// Ask asks for a level. There is one live request per device and level: a
+// second ask returns the first one. With ErrDenied comes the denied request.
+func (s *Store) Ask(ctx context.Context, d Device, l Level, reason Reason) (Request, error) {
+	offer, err := s.cfg.Offers.Offer(ctx, d, l)
+	if err != nil {
+		return Request{}, err
+	}
+
+	if r, ok, err := s.pending(d, l); ok {
+		return r, err
+	}
+
+	open, err := s.Open(ctx, d)
+	if err != nil {
+		return Request{}, err
+	}
+
+	until, isOpen := open[offer.Attr]
+
+	r, fresh, err := s.add(d, l, offer, reason, until, isOpen)
+	if !fresh {
+		return r, err
+	}
+
+	s.metrics.requests.Inc()
+	s.cfg.Log.InfoContext(ctx, "access requested", "request", r.ID, "device", d.Name, "level", l)
+
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), notifyTimeout)
+	defer cancel()
+
+	if err := s.cfg.Notifier.Notify(ctx, r); err != nil {
+		s.metrics.notifyErrors.Inc()
+		s.cfg.Log.ErrorContext(ctx, "notifying approvers", "request", r.ID, "err", err)
+	}
+
+	return r, nil
+}
+
+// pending answers an ask from memory, if a request waits or was denied.
+func (s *Store) pending(d Device, l Level) (Request, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	e := s.find(d.ID, l)
+	if e == nil {
+		return Request{}, false, nil
+	}
+
+	switch r := e.view(); r.State {
+	case StateWaiting:
+		return r, true, nil
+	case StateDenied:
+		return r, true, ErrDenied
+	case StateOpen, StateExpired, StateEnded:
+		// Tailscale knows better if it is still open.
+	}
+
+	return Request{}, false, nil
+}
+
+// add makes a request, unless the level is open or another call was faster.
+func (s *Store) add(d Device, l Level, offer Offer, reason Reason, until time.Time, isOpen bool) (Request, bool, error) {
+	if r, ok, err := s.pending(d, l); ok {
+		return r, false, err
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	e := s.find(d.ID, l)
+
+	switch {
+	case isOpen && e != nil && e.State == StateOpen:
+		return e.view(), false, nil
+	case isOpen:
+		return Request{Device: d, Level: l, Offer: offer, State: StateOpen, Until: until}, false, nil
+	case e != nil && e.State == StateOpen:
+		e.State, e.Until = StateEnded, time.Now()
+	case e != nil:
+		return e.view(), false, nil
+	}
+
+	for id, old := range s.requests {
+		if time.Since(old.Until) > rememberFor {
+			delete(s.requests, id)
+		}
+	}
+
+	e = &entry{
+		ID: newRequestID(), Device: d, Level: l, Offer: offer, Reason: reason,
+		State: StateWaiting, Until: time.Now().Add(waitFor),
+		answered: make(chan struct{}),
+	}
+	s.requests[e.ID] = e
+
+	return e.Request, true, nil
+}
+
+// Get returns one request.
+func (s *Store) Get(id RequestID) (Request, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	e, ok := s.requests[id]
+	if !ok {
+		return Request{}, ErrUnknown
+	}
+
+	return e.view(), nil
+}
+
+// Waiting returns the requests that nobody answered yet, oldest first.
+func (s *Store) Waiting() []Request {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var waiting []Request
+
+	for _, e := range s.requests {
+		if r := e.view(); r.State == StateWaiting {
+			waiting = append(waiting, r)
+		}
+	}
+
+	slices.SortFunc(waiting, func(a, b Request) int { return a.Until.Compare(b.Until) })
+
+	return waiting
+}
+
+// Wait returns the device's request when somebody answers it, or as it stands
+// after the time given.
+func (s *Store) Wait(ctx context.Context, d Device, id RequestID, patience Duration) (Request, error) {
+	r, err := s.Get(id)
+	if err == nil && r.Device.ID != d.ID {
+		err = ErrUnknown
+	}
+
+	if err != nil || r.State != StateWaiting || patience <= 0 {
+		return r, err
+	}
+
+	s.mu.Lock()
+
+	if s.waits[d.ID] >= maxWaits {
+		s.mu.Unlock()
+
+		return Request{}, ErrTooMany
+	}
+
+	s.waits[d.ID]++
+	answered := s.requests[id].answered
+	s.mu.Unlock()
+
+	defer func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+
+		if s.waits[d.ID]--; s.waits[d.ID] == 0 {
+			delete(s.waits, d.ID)
+		}
+	}()
+
+	timer := time.NewTimer(min(time.Duration(patience), time.Until(r.Until)))
+	defer timer.Stop()
+
+	select {
+	case <-ctx.Done():
+		return Request{}, ctx.Err()
+	case <-timer.C:
+	case <-answered:
+	}
+
+	return s.Get(id)
+}
+
+// Decide answers a request. The first answer counts, except that the person
+// who denied can still approve while the denial lasts.
+func (s *Store) Decide(ctx context.Context, id RequestID, by Person, answer Decision) (Request, error) {
+	s.answering.Lock()
+	defer s.answering.Unlock()
+
+	r, err := s.Get(id)
+	if err != nil {
+		return Request{}, err
+	}
+
+	if by.Node == r.Device.ID {
+		return r, fmt.Errorf("%w: the device that asks cannot answer", ErrNotAllowed)
+	}
+
+	approve, isApproval := answer.(Approve)
+	changedMind := r.State == StateDenied && isApproval && r.AnsweredBy.ID == by.ID && time.Now().Before(r.Until)
+
+	if r.State != StateWaiting && !changedMind {
+		return r, ErrAnswered
+	}
+
+	state, until, name := StateDenied, time.Now().Add(denyFor), "deny"
+
+	if isApproval {
+		// The tap is done, whatever happens to the phone it came from.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), apiTimeout)
+		defer cancel()
+
+		offer, err := s.cfg.Offers.Offer(ctx, r.Device, r.Level)
+		if err != nil {
+			return r, err
+		}
+
+		if !slices.Contains(offer.Choices(), approve.For) {
+			return r, fmt.Errorf("%w: %s for %s", ErrInvalid, approve.For, r.Level)
+		}
+
+		r.Offer = offer
+		state, until, name = StateOpen, time.Now().Add(time.Duration(approve.For)).Truncate(time.Second), "approve"
+
+		if err := s.open(ctx, r, until, by); err != nil {
+			return r, err
+		}
+	}
+
+	s.metrics.answers.WithLabelValues(name).Inc()
+	s.cfg.Log.InfoContext(ctx, "access answered", "answer", name, "request", id,
+		"device", r.Device.Name, "level", r.Level, "person", by.Name, "until", until)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	e := s.requests[id]
+	e.State, e.Until, e.AnsweredBy, e.Offer = state, until, by, r.Offer
+
+	if !changedMind {
+		close(e.answered)
+	}
+
+	return e.view(), nil
+}
+
+// open sets the attribute and trusts it only after reading it back.
+func (s *Store) open(ctx context.Context, r Request, until time.Time, by Person) error {
+	err := s.cfg.Attributes.Set(ctx, r.Device.ID, r.Offer.Attr, until, by.Name+": "+string(r.Reason))
+	if err == nil {
+		err = s.confirm(ctx, r, until)
+	}
+
+	if err == nil {
+		return nil
+	}
+
+	failed := &OpenError{Err: err}
+
+	if undoErr := s.cfg.Attributes.Delete(ctx, r.Device.ID, r.Offer.Attr); undoErr != nil {
+		on, getErr := s.cfg.Attributes.Get(ctx, r.Device.ID)
+		_, isOn := on[r.Offer.Attr]
+		failed.MayBeOpen = getErr != nil || isOn
+	}
+
+	s.metrics.tailscaleErrors.Inc()
+	s.cfg.Log.ErrorContext(ctx, "opening access", "request", r.ID,
+		"device", r.Device.Name, "level", r.Level, "may_be_open", failed.MayBeOpen, "err", err)
+
+	return failed
+}
+
+func (s *Store) confirm(ctx context.Context, r Request, until time.Time) error {
+	on, err := s.cfg.Attributes.Get(ctx, r.Device.ID)
+	if err != nil {
+		return err
+	}
+
+	switch end, ok := on[r.Offer.Attr]; {
+	case !ok:
+		return fmt.Errorf("%w: Tailscale says that %s is not set", ErrInvalid, r.Offer.Attr)
+	case end.Sub(until).Abs() > time.Minute:
+		return fmt.Errorf("%w: Tailscale has the wrong end time for %s", ErrInvalid, r.Offer.Attr)
+	default:
+		return nil
+	}
+}
+
+// Open returns the attributes of tsjit that are on now. A zero time has no end.
+func (s *Store) Open(ctx context.Context, d Device) (map[Attribute]time.Time, error) {
+	on, err := s.cfg.Attributes.Get(ctx, d.ID)
+	if err != nil {
+		s.metrics.tailscaleErrors.Inc()
+
+		return nil, err
+	}
+
+	for a, until := range on {
+		// Tailscale needs a moment to remove them.
+		if !until.IsZero() && !time.Now().Before(until) {
+			delete(on, a)
+		}
+	}
+
+	return on, nil
+}
+
+// Close ends the access of a device to a level at once.
+func (s *Store) Close(ctx context.Context, d Device, l Level, by Person) error {
+	s.answering.Lock()
+	defer s.answering.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), apiTimeout)
+	defer cancel()
+
+	offer, err := s.cfg.Offers.Offer(ctx, d, l)
+	if err != nil {
+		return err
+	}
+
+	if err := s.cfg.Attributes.Delete(ctx, d.ID, offer.Attr); err != nil {
+		s.metrics.tailscaleErrors.Inc()
+		s.cfg.Log.ErrorContext(ctx, "closing access", "device", d.Name, "level", l, "err", err)
+
+		return fmt.Errorf("closing access: %w", err)
+	}
+
+	s.metrics.answers.WithLabelValues("close").Inc()
+	s.cfg.Log.InfoContext(ctx, "access closed", "device", d.Name, "level", l, "person", by.Name)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if e := s.find(d.ID, l); e != nil && e.State == StateOpen {
+		e.State, e.Until = StateEnded, time.Now()
+	}
+
+	return nil
+}
