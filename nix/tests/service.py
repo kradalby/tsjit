@@ -93,7 +93,9 @@ with subtest("ask, wait, approve"):
     if request["state"] != "waiting":
         raise Exception(f"request: {request}")
     path = f"/r/{request['id']}"
-    person.succeed("journalctl -u fake-tailscale | grep 'asks for deploy'")
+    person.wait_until_succeeds(
+        "journalctl -u fake-tailscale | grep 'asks for deploy'", timeout=20
+    )
 
     # As an agent waits in the background: one call that ends with the answer.
     url = f"{api}/v1/requests/{request['id']}?wait=12h"
@@ -120,6 +122,7 @@ with subtest("a restart forgets requests, but not access"):
     server.succeed("systemctl restart tsjit")
     agent.wait_until_succeeds(f"curl -fsS {api}/v1/levels", timeout=90)
     person.wait_until_succeeds(f"curl -fsS {page}/ | grep 'Close now'", timeout=90)
+    expect(404, call(agent, f"{api}/v1/requests/{request['id']}"))
     if json.loads(expect(200, ask()))["state"] != "open":
         raise Exception("asked again for access that is open")
 
