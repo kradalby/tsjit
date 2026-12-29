@@ -416,7 +416,7 @@ func TestApproveOnAPlanWithoutAttributes(t *testing.T) {
 	require.Equal(t, http.StatusBadGateway, w.Code)
 
 	body := w.Body.String()
-	require.Contains(t, body, "access is not open")
+	require.Contains(t, body, "left nothing open")
 	require.Contains(t, body, tailscaletest.PlanRefusal)
 	// For another try.
 	require.Contains(t, body, "30 min</button>")
@@ -432,7 +432,7 @@ func TestApproveThatCannotBeUndone(t *testing.T) {
 	w := f.post(t, phone, path, halfHour)
 	require.Equal(t, http.StatusBadGateway, w.Code)
 	require.Contains(t, w.Body.String(), "may be open")
-	require.NotContains(t, w.Body.String(), "access is not open")
+	require.NotContains(t, w.Body.String(), "left nothing open")
 
 	// It has no end and no offer, but a way to close it.
 	f.api.Refuse(http.MethodGet, "")
@@ -452,7 +452,7 @@ func TestApproveThatArrivesLate(t *testing.T) {
 	f := newFixture(t)
 	path := f.ask(t, "Deploy the page")
 	f.api.Refuse(http.MethodPost, "down")
-	require.Contains(t, f.post(t, phone, path, halfHour).Body.String(), "access is not open")
+	require.Contains(t, f.post(t, phone, path, halfHour).Body.String(), "left nothing open")
 
 	f.tailnet.Update(func(n *tailscaletest.Tailnet) { n.Peers[0].Caps = nil })
 	require.NotContains(t, f.get(t, phone, "/").Body.String(), "Close now")

@@ -826,7 +826,7 @@ func (m *model) approveAs(t *rapid.T, a *asked, person int) { //nolint:gocyclo /
 	delete(m.approved, p)
 	m.tried[p] = tried{a.level, start.Add(length).Truncate(time.Second)}
 
-	if strings.Contains(body, "the access is not open") {
+	if strings.Contains(body, "left nothing open") {
 		m.reached["failed closed"]++
 
 		_, on := m.isOn(p)
