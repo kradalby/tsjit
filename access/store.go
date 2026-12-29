@@ -214,6 +214,8 @@ func (s *Store) Ask(ctx context.Context, d Device, l Level, reason Reason) (Requ
 		return r, err
 	}
 
+	before := s.opened(d, l)
+
 	open, err := s.Open(ctx, d)
 	if err != nil {
 		return Request{}, err
@@ -221,7 +223,7 @@ func (s *Store) Ask(ctx context.Context, d Device, l Level, reason Reason) (Requ
 
 	until, isOpen := open[offer.Attr]
 
-	r, fresh, err := s.add(d, l, offer, reason, until, isOpen)
+	r, fresh, err := s.add(d, l, offer, reason, until, isOpen, before)
 	if !fresh {
 		return r, err
 	}
@@ -262,8 +264,24 @@ func (s *Store) pending(d Device, l Level) (Request, bool, error) {
 	return Request{}, false, nil
 }
 
+// opened returns the request of a device whose access to a level is open, as
+// far as the store knows, or nil.
+func (s *Store) opened(d Device, l Level) *entry {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if e := s.find(d.ID, l); e != nil && e.State == StateOpen {
+		return e
+	}
+
+	return nil
+}
+
 // add makes a request, unless the level is open or another call was faster.
-func (s *Store) add(d Device, l Level, offer Offer, reason Reason, until time.Time, isOpen bool) (Request, bool, error) {
+// What was open before Tailscale was read, and is not open there, is over.
+func (s *Store) add(
+	d Device, l Level, offer Offer, reason Reason, until time.Time, isOpen bool, before *entry,
+) (Request, bool, error) {
 	if r, ok, err := s.pending(d, l); ok {
 		return r, false, err
 	}
@@ -274,7 +292,7 @@ func (s *Store) add(d Device, l Level, offer Offer, reason Reason, until time.Ti
 	e := s.find(d.ID, l)
 
 	switch {
-	case isOpen && e != nil && e.State == StateOpen:
+	case e != nil && e.State == StateOpen && (isOpen || e != before):
 		return e.view(), false, nil
 	case isOpen:
 		return Request{Device: d, Level: l, Offer: offer, State: StateOpen, Until: until}, false, nil
