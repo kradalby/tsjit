@@ -144,7 +144,10 @@ with subtest("a stop lets an answer finish that Tailscale has"):
     # Longer than the web server waits for its connections.
     server.succeed("sleep 1; systemctl stop --no-block tsjit; sleep 8")
     person.succeed("systemctl kill -s CONT fake-tailscale")
-    server.wait_until_fails("systemctl is-active tsjit", timeout=60)
+    # A unit that is still stopping is not active either.
+    server.wait_until_succeeds(
+        "systemctl is-active tsjit | grep -x inactive", timeout=60
+    )
     server.succeed(
         f"journalctl -u tsjit | grep 'answer=approve request={request['id']}'"
     )
