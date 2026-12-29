@@ -67,6 +67,31 @@
           '';
         };
 
+        apps =
+          pkgs.lib.mapAttrs
+            (name: script: {
+              type = "app";
+              meta.description = "Run ${name} for tsjit";
+              program = toString (pkgs.writeShellScript "tsjit-${name}" script);
+            })
+            (
+              let
+                check = name: ''exec ${pkgs.nix}/bin/nix build --no-link -L .#checks.${system}.${name} "$@"'';
+              in
+              {
+                test = check "gotest";
+                # The same check: it always runs with the race detector.
+                test-race = check "gotest";
+                lint = check "golangci-lint";
+                coverage = ''
+                  export CGO_ENABLED=0 GOTOOLCHAIN=local
+                  profile=$(mktemp) && trap 'rm -f "$profile"' EXIT
+                  ${tools.go}/bin/go test -coverprofile="$profile" ./... &&
+                    ${tools.go}/bin/go tool cover -func="$profile"
+                '';
+              }
+            );
+
         checks = {
           build = c.package;
           gotest = kn.goTest (
