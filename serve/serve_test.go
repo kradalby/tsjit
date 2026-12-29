@@ -1677,11 +1677,11 @@ func TestAtTheSameTime(t *testing.T) {
 				one(kind, 3)
 			}
 
-			kinds := []string{"approve", "approve", "deny", "close", "close", "look", "ask", "ask", "take right", "give right"}
+			kinds := []string{"approve", "approve", "deny", "close", "close", "look", "ask", "ask", "take right", "take right", "give right"}
 			if rapid.Bool().Draw(rt, "offers change") {
 				// The right to ask counts again at the tap, so an ask that is
 				// already under way may outlive it.
-				kinds = []string{"approve", "approve", "deny", "close", "close", "look", "take right", "take offer", "give offer"}
+				kinds = []string{"approve", "approve", "deny", "close", "close", "look", "take right", "take right", "take offer", "give offer"}
 			}
 
 			var (
@@ -1694,14 +1694,29 @@ func TestAtTheSameTime(t *testing.T) {
 				return time.Duration(rapid.IntRange(0, 6).Draw(rt, what)) * time.Second
 			}
 
+			// Chance rarely takes a right from somebody whose answer waits for
+			// another one to finish.
+			queue := len(operations) > 2 && rapid.Bool().Draw(rt, "queue")
+			if queue {
+				operations[0] = operation{kind: rapid.SampledFrom([]string{"close", "approve"}).Draw(rt, "slow"), person: 3}
+				operations[1] = operation{kind: rapid.SampledFrom([]string{"approve", "close", "deny"}).Draw(rt, "queued"), person: 4}
+				operations[2] = operation{kind: "take right", person: 4}
+			}
+
 			for i := range operations {
 				o := &operations[i]
-				if o.kind = rapid.SampledFrom(kinds).Draw(rt, "kind"); o.kind != "look" && o.kind != "ask" {
-					o.person = rapid.SampledFrom([]int{2, 3, 4}).Draw(rt, "person")
+				start := moments("start") / 2
+
+				if queue && i < 3 {
+					start = time.Duration(i) * time.Second
+				} else if o.kind = rapid.SampledFrom(kinds).Draw(rt, "kind"); o.kind != "look" && o.kind != "ask" {
+					o.person = rapid.SampledFrom([]int{4, 3, 2}).Draw(rt, "person")
 				}
 
 				// A little apart, so that a replay has the same order.
-				start, d := moments("start")+time.Duration(i+1), &delays{}
+				start += time.Duration(i + 1)
+
+				d := &delays{}
 				for range 4 {
 					d.left = append(d.left, moments("takes")+time.Duration(i+1)*100)
 				}
