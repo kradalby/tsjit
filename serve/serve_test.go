@@ -544,7 +544,7 @@ func (m *model) grant(t *rapid.T, device int) {
 }
 
 func (m *model) set(device int, r rights, values []tailcfg.RawMessage) {
-	if m.tailnet.Peers[device].Addr == "" {
+	if p := m.tailnet.Peers[device]; p.Addr == "" || p.Err != nil {
 		r = rights{}
 	}
 
@@ -981,6 +981,10 @@ func (m *model) closeForm(p place) url.Values {
 // remove takes an attribute away in the admin console.
 func (m *model) remove(t *rapid.T) {
 	p, _ := drawOpen(t, m)
+	m.removeAt(p)
+}
+
+func (m *model) removeAt(p place) {
 	m.tail.Set(m.tailnet.Peers[p.device].ID, string(p.attr), tailscaletest.Attribute{Value: true, Expiry: time.Now().Add(-time.Hour)})
 	m.elsewhere()
 	delete(m.approved, p)
@@ -1026,10 +1030,12 @@ func (m *model) index(t *rapid.T) {
 
 	if m.cannot(http.MethodGet) {
 		require.NotContains(t, body, "Close now")
-		require.Equal(t, closable, strings.Contains(body, "cannot read"), "it cannot know")
+		require.Equal(t, closable || m.isUnknown(), strings.Contains(body, "cannot read"), "it cannot know")
 
 		return
 	}
+
+	require.Equal(t, m.isUnknown(), strings.Contains(body, "cannot read"), "it cannot know of all")
 
 	var want, got []string
 
@@ -1175,6 +1181,11 @@ func (m *model) watch(t *rapid.T) {
 		w.open, w.outside = rapid.Bool().Draw(t, "what is open"), m.outside
 	}
 
+	m.follow(t, w, events)
+}
+
+// follow connects an open page to its stream, if the person may see it.
+func (m *model) follow(t *rapid.T, w *watch, events string) {
 	if !m.mayLookAt(w.person, w.asked) {
 		status, _ := m.get(w.person, events)
 		require.Equal(t, http.StatusForbidden, status)
@@ -1199,6 +1210,53 @@ func (m *model) watch(t *rapid.T) {
 	}()
 
 	m.watches = append(m.watches, w)
+}
+
+// watchOpen looks at the list of what is open while something there ends, and
+// tsjit has little or no reason to look itself.
+func (m *model) watchOpen(t *rapid.T) {
+	p, _ := drawOpen(t, m)
+	attr, on := m.isOn(p)
+	level, known := m.levelOf(p)
+
+	if !on || !known {
+		t.Skip("nobody can see it")
+	}
+
+	person := drawAnswerer(t, m, level)
+	what := rapid.SampledFrom([]string{"removed", "over", "not closed"}).Draw(t, "ends")
+
+	if what == "over" && attr.Expiry.IsZero() {
+		t.Skip("it has no end")
+	}
+
+	m.leave()
+	m.repairTailscale(t)
+	m.follow(t, &watch{person: person, path: "/", open: true, outside: m.outside, sink: &sink{header: http.Header{}}}, "/events")
+
+	if len(m.watches) == 0 {
+		return
+	}
+
+	m.reached["watched: "+what]++
+
+	switch what {
+	case "removed":
+		m.removeAt(p)
+		pass(t, 6*time.Minute, 5)
+	case "over":
+		time.Sleep(time.Until(attr.Expiry)) //nolint:forbidigo // synctest's clock
+	default:
+		for _, method := range []string{http.MethodGet, http.MethodDelete} {
+			m.broken[method] = true
+			m.tail.Refuse(method, tailscaletest.PlanRefusal)
+		}
+
+		m.elsewhere()
+		m.closeAs(t, p, person)
+	}
+
+	m.settle(t)
 }
 
 // leave closes every open page.
@@ -1392,6 +1450,26 @@ func (m *model) breakTailscale(t *rapid.T) {
 	}
 }
 
+// unknown has the local node not know who a device is, or know it again.
+func (m *model) unknown(t *rapid.T) {
+	device := drawDevice(t, m)
+	m.reached["unknown"]++
+
+	err := errors.New("no match for IP:port")
+	if m.tailnet.Peers[device].Err != nil {
+		err = nil
+	}
+
+	m.tailnet.Update(func(n *tailscaletest.Tailnet) { n.Peers[device].Err = err })
+	m.grant(t, device)
+	m.index(t)
+}
+
+// isUnknown reports whether a device is there that nobody knows.
+func (m *model) isUnknown() bool {
+	return slices.ContainsFunc(m.tailnet.Peers, func(p tailscaletest.Peer) bool { return p.Addr != "" && p.Err != nil })
+}
+
 func (m *model) repairTailscale(*rapid.T) {
 	for _, method := range []string{http.MethodPost, http.MethodGet, http.MethodDelete} {
 		m.tail.Refuse(method, "")
@@ -1567,6 +1645,8 @@ func TestNothingOpensWithoutARight(t *testing.T) {
 				"wait":         m.wait,
 				"watch":        m.watch,
 				"settle":       m.settle,
+				"watch open":   m.watchOpen,
+				"unknown":      m.unknown,
 				"mute":         func(*rapid.T) { m.mute = !m.mute },
 				"break":        m.breakTailscale,
 				"repair":       m.repairTailscale,
@@ -1799,6 +1879,7 @@ func (m *model) leaves(t *rapid.T) {
 	}
 
 	again := m.tailnet.Peers[device]
+	again.Err = nil
 	m.moves++
 	again.ID = tailcfg.StableNodeID(fmt.Sprintf("%s%d", again.ID, m.moves))
 
