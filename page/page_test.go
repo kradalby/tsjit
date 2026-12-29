@@ -840,35 +840,91 @@ func (b attentiveBrowser) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// attend opens the stream of the index, and returns what checks what came since
+// the last time. It needs a bubble.
+func (f *fixture) attend(t testing.TB) func(want string) {
+	t.Helper()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+
+	r := httptest.NewRequestWithContext(ctx, http.MethodGet, "https://"+host+"/events", nil)
+	r.RemoteAddr = phone
+	w := attentiveBrowser{httptest.NewRecorder(), make(chan string, 1000)}
+
+	go f.ServeHTTP(w, r)
+
+	return func(want string) {
+		t.Helper()
+		synctest.Wait()
+
+		var got strings.Builder
+		for len(w.heard) > 0 {
+			got.WriteString(<-w.heard)
+		}
+
+		require.Contains(t, got.String(), want)
+	}
+}
+
+// A browser opens few connections to one server, and each tab holds its streams.
+func TestIndexHasOneStream(t *testing.T) {
+	require.Equal(t, 1, strings.Count(newFixture(t).get(t, phone, "/").Body.String(), "hx-sse:connect"))
+}
+
+func TestIndexStreamDoesNotWaitForTailscale(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		hears := f.attend(t)
+
+		hears("Nothing is waiting")
+
+		// A close makes the stream ask Tailscale, which does not answer.
+		f.api.Lose(http.MethodGet, true)
+		require.Equal(t, http.StatusSeeOther, f.post(t, tablet, "/close", closeDeploy).Code)
+		synctest.Wait()
+
+		// The ask itself needs an answer.
+		f.api.Lose(http.MethodGet, false)
+
+		start := time.Now()
+		path := f.ask(t, "Deploy the page")
+		hears(path)
+		require.Zero(t, time.Since(start))
+	})
+}
+
+// What waits for Tailscale must not say more once the right is gone.
+func TestOpenStreamChecksRights(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		f.api.Set("nBox", "custom:jitDeploy", tailscaletest.Attribute{Value: true, Expiry: time.Now().Add(time.Hour)})
+		f.api.Lose(http.MethodGet, true)
+
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+host+"/events", nil)
+		r.RemoteAddr = phone
+		w := httptest.NewRecorder()
+		start := time.Now()
+
+		go func() {
+			time.Sleep(time.Second) //nolint:forbidigo // the bubble's clock
+			f.tailnet.Update(func(n *tailscaletest.Tailnet) { n.Peers[1].Caps = nil })
+			// It wakes the stream.
+			f.post(t, tablet, "/close", closeDeploy)
+		}()
+
+		f.ServeHTTP(w, r)
+		require.Less(t, time.Since(start), openTimeout)
+		require.NotContains(t, w.Body.String(), "Open now")
+	})
+}
+
 // The list of what is open is live too, but does not ask Tailscale all the time.
 func TestOpenStream(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newFixture(t)
 		path := f.ask(t, "Deploy the page")
-		require.Contains(t, f.get(t, phone, "/").Body.String(), `hx-sse:connect="/events/open?seen=`)
-
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-
-		r := httptest.NewRequestWithContext(ctx, http.MethodGet, "https://"+host+"/events/open", nil)
-		r.RemoteAddr = phone
-		w := attentiveBrowser{httptest.NewRecorder(), make(chan string, 1000)}
-
-		go f.ServeHTTP(w, r)
-
-		hears := func(want string) {
-			t.Helper()
-			synctest.Wait()
-
-			got := ""
-			var gotSb864 strings.Builder
-			for len(w.heard) > 0 {
-				gotSb864.WriteString(<-w.heard)
-			}
-			got += gotSb864.String()
-
-			require.Contains(t, got, want)
-		}
+		hears := f.attend(t)
 
 		hears("Nothing is open")
 		require.Equal(t, http.StatusSeeOther, f.post(t, tablet, path, halfHour).Code)

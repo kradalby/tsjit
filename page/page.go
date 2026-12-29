@@ -69,7 +69,6 @@ func New(cfg Config) (http.Handler, error) {
 	mux.HandleFunc("GET /{$}", s.approver(s.index))
 	mux.Handle("GET "+htmxsse.Prefix, htmxsse.Handler())
 	mux.HandleFunc("GET /events", s.approver(s.indexEvents))
-	mux.HandleFunc("GET /events/open", s.approver(s.openEvents))
 	mux.HandleFunc("GET /r/{id}", s.approver(s.request))
 	mux.HandleFunc("GET /r/{id}/events", s.approver(s.requestEvents))
 	mux.HandleFunc("POST /r/{id}", s.approver(s.answer))
@@ -137,7 +136,7 @@ func (s *server) showIndex(w http.ResponseWriter, r *http.Request, c policy.Call
 	open := openNode(s.open(r.Context(), c, &reading{}))
 
 	s.write(w, r, status, "tsjit", c, noticeNode(notice),
-		liveNode("/events", waitingNode(s.waitingFor(c))), liveNode("/events/open", open))
+		liveNode("/events", waitingNode(s.waitingFor(c)), open))
 }
 
 func (s *server) waitingFor(c policy.Caller) []access.Request {
@@ -145,14 +144,14 @@ func (s *server) waitingFor(c policy.Caller) []access.Request {
 }
 
 func (s *server) indexEvents(w http.ResponseWriter, r *http.Request, _ policy.Caller) {
-	s.stream(w, r, func(c policy.Caller) (elem.Node, bool) { return waitingNode(s.waitingFor(c)), true })
-}
-
-// openEvents is a stream of its own, so that no request waits for Tailscale.
-func (s *server) openEvents(w http.ResponseWriter, r *http.Request, _ policy.Caller) {
 	var last reading
 
-	s.stream(w, r, func(c policy.Caller) (elem.Node, bool) { return openNode(s.open(r.Context(), c, &last)), true })
+	s.stream(w, r,
+		func(_ context.Context, c policy.Caller) (elem.Node, bool) { return waitingNode(s.waitingFor(c)), true },
+		func(ctx context.Context, c policy.Caller) (elem.Node, bool) {
+			return openNode(s.open(ctx, c, &last)), true
+		},
+	)
 }
 
 // reading is what Tailscale said for one page.
@@ -309,7 +308,7 @@ func (s *server) requestEvents(w http.ResponseWriter, r *http.Request, c policy.
 		return
 	}
 
-	s.stream(w, r, func(c policy.Caller) (elem.Node, bool) {
+	s.stream(w, r, func(_ context.Context, c policy.Caller) (elem.Node, bool) {
 		req, err := s.Store.Get(req.ID)
 
 		return requestNode(req, c), err == nil && c.MayApprove(req.Level)

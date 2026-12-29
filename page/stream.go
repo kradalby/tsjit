@@ -1,14 +1,18 @@
 package page
 
 import (
-	"cmp"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"net/http"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/chasefleming/elem-go"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/kradalby/tsjit/policy"
 )
@@ -32,48 +36,86 @@ func message(html string) string {
 	return "id: " + digest(html) + "\ndata: " + strings.ReplaceAll(html, "\n", "\ndata: ") + "\n\n"
 }
 
-// stream sends what show returns whenever it differs from what the browser
-// has. It ends when show says so or the caller's rights are gone.
-func (s *server) stream(w http.ResponseWriter, r *http.Request, show func(policy.Caller) (elem.Node, bool)) {
-	c := http.NewResponseController(w)
+// show returns a part of a page, or false if the caller may not see it.
+type show func(context.Context, policy.Caller) (elem.Node, bool)
+
+var errEnded = errors.New("the stream ended")
+
+// stream sends what each show returns whenever it differs from what the browser
+// has. One that takes long does not hold up the others. It ends when one of them
+// says so or the caller's rights are gone.
+func (s *server) stream(w http.ResponseWriter, r *http.Request, shows ...show) {
 	// A stream outlives the server's deadline for an answer.
-	_ = c.SetWriteDeadline(time.Time{})
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 
 	w.Header().Set("Content-Type", "text/event-stream")
 
-	seen := cmp.Or(r.Header.Get("Last-Event-ID"), r.URL.Query().Get("seen"))
+	seen := r.URL.Query()["seen"]
+	if last := r.Header.Get("Last-Event-ID"); last != "" {
+		seen = []string{last}
+	}
 
+	out := &events{w: w}
+	g, ctx := errgroup.WithContext(r.Context())
+
+	for _, show := range shows {
+		g.Go(func() error {
+			s.follow(ctx, out, r.RemoteAddr, seen, show)
+
+			return errEnded
+		})
+	}
+
+	_ = g.Wait()
+}
+
+// events lets several parts of a page write to one stream.
+type events struct {
+	mu sync.Mutex
+	w  http.ResponseWriter
+}
+
+func (e *events) send(out string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	if _, err := e.w.Write([]byte(out)); err != nil {
+		return err
+	}
+
+	return http.NewResponseController(e.w).Flush()
+}
+
+func (s *server) follow(ctx context.Context, w *events, remoteAddr string, seen []string, show show) {
 	tick := time.NewTicker(refresh)
 	defer tick.Stop()
 
 	for {
 		changed := s.Store.Changed()
 
-		caller, err := s.Policy.Identify(r.Context(), r.RemoteAddr)
+		caller, err := s.Policy.Identify(ctx, remoteAddr)
 		if err != nil || !caller.IsApprover() {
 			return
 		}
 
-		node, ok := show(caller)
-		if !ok {
+		node, ok := show(ctx, caller)
+		if !ok || ctx.Err() != nil {
 			return
 		}
 
-		out := ":\n\n"
-		if html := node.Render(); digest(html) != seen {
-			seen, out = digest(html), message(html)
+		html, out := node.Render(), ":\n\n"
+		if !slices.Contains(seen, digest(html)) {
+			out = message(html)
 		}
 
-		if _, err := w.Write([]byte(out)); err != nil {
-			return
-		}
+		seen = []string{digest(html)}
 
-		if err := c.Flush(); err != nil {
+		if err := w.send(out); err != nil {
 			return
 		}
 
 		select {
-		case <-r.Context().Done():
+		case <-ctx.Done():
 			return
 		case <-changed:
 		case <-tick.C:

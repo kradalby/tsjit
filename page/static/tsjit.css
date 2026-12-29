@@ -57,7 +57,7 @@ h1 {
   margin: 0 0 0.75rem;
 }
 
-main > div + div {
+section + section {
   margin-top: 2.5rem;
 }
 

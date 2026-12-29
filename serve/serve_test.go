@@ -659,7 +659,8 @@ func (m *model) levelsNow(t *rapid.T) {
 
 var (
 	offerRE = regexp.MustCompile(`<input name="offer" type="hidden" value="([^"]*)">`)
-	liveRE  = regexp.MustCompile(`(?s)hx-sse:connect="([^"]+)">(<(?:section|article).*?</(?:section|article)>)</div>`)
+	liveRE  = regexp.MustCompile(`(?s)hx-sse:connect="([^"]+)">(.*)</div></main>`)
+	partRE  = regexp.MustCompile(`(?s)<(?:section|article).*?</(?:section|article)>`)
 	closeRE = regexp.MustCompile(`(?s)action="/close".*?<strong>([^<]*)</strong>.*?name="device" type="hidden" value="([^"]*)"><input name="attr" type="hidden" value="([^"]*)">`)
 	// Text that is not escaped would end at its own tag.
 	opensRE  = regexp.MustCompile(`<p class="opens">([^<]*)</p>`)
@@ -1085,9 +1086,8 @@ func (m *model) watch(t *rapid.T) {
 		w.asked = drawAsked(t, m)
 		w.path += "r/" + string(w.asked.id)
 		events = w.path + events
-	} else if w.open = rapid.Bool().Draw(t, "what is open"); w.open {
-		w.outside = m.outside
-		events += "/open"
+	} else {
+		w.open, w.outside = rapid.Bool().Draw(t, "what is open"), m.outside
 	}
 
 	if !m.mayLookAt(w.person, w.asked) {
@@ -1130,15 +1130,18 @@ func (m *model) load(t *rapid.T, w *watch) (string, string) {
 	status, body := m.get(w.person, w.path)
 	require.Equal(t, http.StatusOK, status, body)
 
-	parts := liveRE.FindAllStringSubmatch(body, -1)
-	require.NotEmpty(t, parts, body)
+	live := liveRE.FindStringSubmatch(body)
+	require.NotNil(t, live, body)
 
-	part := parts[0]
-	if w.open {
-		part = parts[1]
-	}
+	parts := slices.DeleteFunc(partRE.FindAllString(live[2], -1), w.ignores)
+	require.Len(t, parts, 1, body)
 
-	return html.UnescapeString(part[1]), ordered(part[2])
+	return html.UnescapeString(live[1]), ordered(parts[0])
+}
+
+// ignores reports whether a part of the page is not the one that it watches.
+func (w *watch) ignores(part string) bool {
+	return w.asked == nil && w.open != strings.Contains(part, `id="open"`)
 }
 
 // elsewhere notes that Tailscale changed without tsjit.
@@ -1161,7 +1164,7 @@ func ordered(shows string) string {
 
 	cards := strings.Split(shows, "</a>")
 	for i := range cards {
-		cards[i] = strings.TrimPrefix(cards[i], `<section aria-live="polite"><h1>Waiting for you</h1>`)
+		cards[i] = strings.TrimPrefix(cards[i], `<section hx-swap-oob="true" id="waiting"><div aria-live="polite"><h1>Waiting for you</h1>`)
 	}
 
 	slices.Sort(cards)
@@ -1202,8 +1205,10 @@ func (m *model) hear(t *rapid.T) {
 
 			require.True(t, m.mayLookAt(w.person, w.asked), "%s heard of it without a right", m.tailnet.Peers[w.person].Name)
 
-			w.shows = ordered(news[len(news)-1])
-			require.NotContains(t, w.shows, "<script>")
+			if news = slices.DeleteFunc(news, w.ignores); len(news) > 0 {
+				w.shows = ordered(news[len(news)-1])
+				require.NotContains(t, w.shows, "<script>")
+			}
 		}
 
 		if ended {

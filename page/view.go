@@ -2,6 +2,7 @@ package page
 
 import (
 	"fmt"
+	"net/url"
 	"time"
 
 	"github.com/chasefleming/elem-go"
@@ -49,9 +50,19 @@ func atOnce(script elem.Node) elem.Node {
 	return script
 }
 
-// liveNode shows body, and what the stream at path sends in its place.
-func liveNode(path string, body elem.Node) elem.Node {
-	return elem.Div(attrs.Props{"hx-sse:connect": path + "?seen=" + digest(body.Render())}, body)
+// liveNode shows the parts, and what the stream at path sends in their place.
+func liveNode(path string, parts ...elem.Node) elem.Node {
+	seen := url.Values{}
+	for _, part := range parts {
+		seen.Add("seen", digest(part.Render()))
+	}
+
+	return elem.Div(attrs.Props{"hx-sse:connect": path + "?" + seen.Encode()}, parts...)
+}
+
+// partNode is a section that the stream replaces on its own, by its id.
+func partNode(id string, body ...elem.Node) elem.Node {
+	return elem.Section(attrs.Props{attrs.ID: id, "hx-swap-oob": "true"}, body...)
 }
 
 func noticeNode(text string) elem.Node {
@@ -77,7 +88,7 @@ func waitingNode(requests []access.Request) elem.Node {
 		))
 	}
 
-	return elem.Section(attrs.Props{"aria-live": "polite"}, section...)
+	return partNode("waiting", elem.Div(attrs.Props{"aria-live": "polite"}, section...))
 }
 
 func openNode(open []openAccess, incomplete bool) elem.Node {
@@ -101,7 +112,7 @@ func openNode(open []openAccess, incomplete bool) elem.Node {
 		))
 	}
 
-	return elem.Section(nil, section...)
+	return partNode("open", section...)
 }
 
 func hidden(name, value string) elem.Node {
