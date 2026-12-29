@@ -32,6 +32,7 @@ type API struct {
 	lose    map[string]bool
 	forget  bool
 	endless bool
+	linger  time.Duration
 }
 
 // Refuse makes every call with method fail with 403 and message. An empty
@@ -75,15 +76,26 @@ func (a *API) Endless(on bool) {
 	a.endless = on
 }
 
-// Attribute returns what is set on a device now.
+// Linger makes the API remove attributes only some time after their end, as
+// Tailscale does.
+func (a *API) Linger(d time.Duration) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	a.linger = d
+}
+
+// Attribute returns what is set on a device now, if it has not ended.
 func (a *API) Attribute(device tailcfg.StableNodeID, key string) (Attribute, bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	a.expire(device)
 	attr, ok := a.devices[device][key]
+	if !ok || !attr.Expiry.IsZero() && !time.Now().Before(attr.Expiry) {
+		return Attribute{}, false
+	}
 
-	return attr, ok
+	return attr, true
 }
 
 // Set puts an attribute on a device behind tsjit's back.
@@ -108,7 +120,7 @@ func (a *API) set(device tailcfg.StableNodeID, key string, attr Attribute) {
 
 func (a *API) expire(device tailcfg.StableNodeID) {
 	for key, attr := range a.devices[device] {
-		if !attr.Expiry.IsZero() && !time.Now().Before(attr.Expiry) {
+		if !attr.Expiry.IsZero() && !time.Now().Before(attr.Expiry.Add(a.linger)) {
 			delete(a.devices[device], key)
 		}
 	}
