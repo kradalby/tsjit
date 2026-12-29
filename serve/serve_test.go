@@ -715,7 +715,7 @@ func (m *model) approve(t *rapid.T) { //nolint:gocyclo // one case per rule
 		length == 20*time.Minute && access.Duration(length) == offer.Max
 	might := m.mayAnswer(person, a.level) && person != a.device && offered && (sameMind || changedMind) &&
 		a.addr == m.tailnet.Peers[a.device].Addr
-	same := hasSeen && saw.Attr == offer.Attr && saw.Opens == offer.Opens
+	same := hasSeen && saw == offer
 	p := place{a.device, offer.Attr}
 	start := time.Now()
 
@@ -1966,7 +1966,7 @@ func drawDelays(t *rapid.T, i int, fresh bool) *delays {
 // did it one after another.
 func TestAtTheSameTime(t *testing.T) {
 	reached := map[string]int{}
-	offer := access.Offer{Attr: "custom:jitDeploy", Opens: "Things"}
+	offer := access.Offer{Attr: "custom:jitDeploy", Opens: "Things", Max: access.Duration(2 * time.Hour)}
 
 	rapid.Check(t, func(rt *rapid.T) {
 		inBubble(t, rt, func() {

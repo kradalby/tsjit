@@ -152,7 +152,7 @@ func (f *fixture) do(t testing.TB, r *http.Request, from string, headers ...stri
 }
 
 var (
-	halfHour = url.Values{"for": {"30m"}, "offer": {access.Offer{Attr: "custom:jitDeploy", Opens: "Root on web & db"}.Digest()}}
+	halfHour = url.Values{"for": {"30m"}, "offer": {access.Offer{Attr: "custom:jitDeploy", Opens: "Root on web & db", Max: access.Duration(2 * time.Hour)}.Digest()}}
 	deny     = url.Values{"answer": {"deny"}}
 
 	closeDeploy = url.Values{"device": {"nBox"}, "attr": {"custom:jitDeploy"}}
@@ -274,6 +274,25 @@ func TestApproveAfterTheOfferChanged(t *testing.T) {
 
 	require.Equal(t, http.StatusSeeOther, f.tap(t, phone, path, w.Body.String(), halfHour).Code)
 	require.True(t, f.isSet())
+}
+
+// A page with buttons that no longer work must get new ones.
+func TestApproveAfterTheLimitWentDown(t *testing.T) {
+	f := newFixture(t)
+	path := f.ask(t, "Deploy the page")
+	old := f.get(t, phone, path).Body.String()
+
+	f.tailnet.Update(func(n *tailscaletest.Tailnet) {
+		n.Peers[0].Caps = tailcfg.PeerCapMap{policy.Cap: {
+			`{"request":{"deploy":{"attr":"custom:jitDeploy","opens":"Root on web & db","max":"20m"}}}`,
+		}}
+	})
+
+	w := f.tap(t, phone, path, old, url.Values{"for": {"2h"}})
+	require.Equal(t, http.StatusConflict, w.Code, w.Body.String())
+	require.False(t, f.isSet())
+	require.NotContains(t, w.Body.String(), "2 hours</button>")
+	require.Contains(t, w.Body.String(), "20 min</button>")
 }
 
 func TestDeny(t *testing.T) {

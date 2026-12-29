@@ -260,7 +260,7 @@ func TestDecideRefuses(t *testing.T) {
 				o.Max = Duration(30 * time.Minute)
 				f.policy["deploy"] = o
 			},
-			answer: Approve{For: Duration(2 * time.Hour), Offer: deploy.Digest()}, want: ErrInvalid,
+			answer: Approve{For: Duration(2 * time.Hour), Offer: deploy.Digest()}, want: ErrChanged,
 		},
 		"the asking device": {person: Person{ID: 1, Name: "Ada", Node: box.ID}, answer: half, want: ErrNotAllowed},
 	} {

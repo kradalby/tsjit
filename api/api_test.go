@@ -154,7 +154,7 @@ func TestAskOverHTTP(t *testing.T) {
 
 	_, err := f.store.Decide(t.Context(), id, ada, access.Approve{
 		For:   access.Duration(30 * time.Minute),
-		Offer: access.Offer{Attr: "custom:jitDeploy", Opens: "Root on web"}.Digest(),
+		Offer: access.Offer{Attr: "custom:jitDeploy", Opens: "Root on web", Max: access.Duration(2 * time.Hour)}.Digest(),
 	})
 	require.NoError(t, err)
 

@@ -348,7 +348,7 @@ func explain(err error) (int, string) {
 	case errors.Is(err, access.ErrAnswered):
 		return http.StatusConflict, "This request no longer takes an answer. Nothing changed."
 	case errors.Is(err, access.ErrChanged):
-		return http.StatusConflict, "The policy has changed what this opens. Nothing was opened. Read it again before you answer."
+		return http.StatusConflict, "The policy has changed this offer. Nothing was opened. Read it again before you answer."
 	case errors.Is(err, access.ErrNotAllowed):
 		return http.StatusConflict, "The policy no longer allows this. Nothing changed."
 	case errors.Is(err, access.ErrInvalid):

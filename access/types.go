@@ -161,9 +161,9 @@ func (o Offer) Check() error {
 	}
 }
 
-// Digest names what the offer opens.
+// Digest names the offer as a person saw it, with the times to pick from.
 func (o Offer) Digest() string {
-	sum := sha256.Sum256([]byte(string(o.Attr) + " " + o.Opens))
+	sum := sha256.Sum256([]byte(string(o.Attr) + " " + o.Max.String() + " " + o.Opens))
 
 	return hex.EncodeToString(sum[:8])
 }

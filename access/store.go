@@ -26,8 +26,7 @@ var (
 	ErrTooMany = errors.New("too many calls waiting")
 	// ErrAnswered means that the request no longer takes an answer.
 	ErrAnswered = errors.New("already answered")
-	// ErrChanged means that the request opens something else than the person
-	// saw.
+	// ErrChanged means that the offer is another one than the person saw.
 	ErrChanged = errors.New("the offer has changed")
 	// ErrUnclear means that Tailscale does not say if the access is open.
 	ErrUnclear = errors.New("not known if it is open")
@@ -572,9 +571,7 @@ func (s *Store) open(ctx context.Context, r Request, until time.Time, by Person)
 		return nil
 	}
 
-	failed := &OpenError{Err: err}
-
-	failed.MayBeOpen = s.remove(ctx, r.Device, r.Offer.Attr) != nil
+	failed := &OpenError{Err: err, MayBeOpen: s.remove(ctx, r.Device, r.Offer.Attr) != nil}
 
 	s.metrics.tailscaleErrors.Inc()
 	s.cfg.Log.ErrorContext(ctx, "opening access", "request", r.ID,
