@@ -606,6 +606,7 @@ func (m *model) ask(t *rapid.T) {
 	require.Equal(t, access.StateWaiting, got.State)
 	require.Equal(t, before+1, m.notified, "people hear of it once, also when that fails")
 	m.endOpen(p)
+	m.told()
 	m.asked = append(m.asked, &asked{
 		device: device, level: level, id: got.ID, reason: clean(reason), state: got.State, offer: offer, until: got.Until,
 		addr: m.tailnet.Peers[device].Addr,
@@ -742,6 +743,10 @@ func (m *model) approve(t *rapid.T) { //nolint:gocyclo // one case per rule
 
 	status, body := m.post(person, "/r/"+string(a.id), form)
 
+	if sameMind || changedMind {
+		m.told()
+	}
+
 	if might && !same {
 		a.offer = offer
 
@@ -836,6 +841,7 @@ func (m *model) deny(t *rapid.T) {
 	require.Equal(t, may, status == http.StatusSeeOther, "%d %s", status, body)
 
 	if may {
+		m.told()
 		m.reached["denied"]++
 		a.state, a.by, a.until = access.StateDenied, m.tailnet.Peers[person].UserID, time.Now().Add(time.Hour)
 		m.logged(t, "access answered", "answer=deny", a.device, a.level, person)
@@ -861,6 +867,8 @@ func (m *model) close(t *rapid.T) {
 	if !may {
 		return
 	}
+
+	m.told()
 
 	if _, ok := m.approved[p]; ok && !on {
 		m.reached["closed"]++
@@ -1147,6 +1155,16 @@ func (w *watch) ignores(part string) bool {
 
 // elsewhere notes that Tailscale changed without tsjit.
 func (m *model) elsewhere() { m.outside, m.then = m.outside+1, time.Now() }
+
+// told notes that tsjit changed something itself. Its open lists ask Tailscale
+// then, and also see what happened there without it.
+func (m *model) told() {
+	for _, w := range m.watches {
+		w.outside = m.outside
+	}
+
+	m.reached["told"]++
+}
 
 // knows reports whether an open page must be up to date.
 func (m *model) knows(w *watch) bool {
@@ -1962,11 +1980,23 @@ func (m *model) do(ctx context.Context, o *operation, id access.RequestID, offer
 		form("/close", m.closeForm(place{0, "custom:jitDeploy"}))
 	case "look":
 		state(yes(m.h.API, http.MethodGet, "/v1/requests/"+string(id), "", ""))
+	case "wait":
+		state(yes(m.h.API, http.MethodGet, "/v1/requests/"+string(id)+"?wait=2h", "", ""))
 	case "ask":
 		state(yes(m.h.API, http.MethodPost, "/v1/requests", "application/json", `{"level":"deploy","reason":"Because"}`))
 	}
 
 	o.end = time.Now()
+}
+
+// together runs everything at once, and waits for it.
+func together(runs []func()) {
+	var all sync.WaitGroup
+	for _, run := range runs {
+		all.Go(run)
+	}
+
+	all.Wait()
 }
 
 func drawMoment(t *rapid.T, what string) time.Duration {
@@ -2052,7 +2082,8 @@ func TestAtTheSameTime(t *testing.T) {
 			var (
 				before     = w
 				operations = make([]operation, rapid.IntRange(2, 5).Draw(rt, "operations"))
-				all        sync.WaitGroup
+				// Drawn before anything runs: rapid ends a history in a draw.
+				runs = make([]func(), len(operations))
 			)
 
 			// Chance rarely takes a right from somebody whose answer waits for
@@ -2085,13 +2116,13 @@ func TestAtTheSameTime(t *testing.T) {
 
 				ctx := context.WithValue(m.ctx, delaysKey{}, drawDelays(rt, i, fresh && i < 3))
 
-				all.Go(func() {
+				runs[i] = func() {
 					time.Sleep(start) //nolint:forbidigo // synctest's clock
 					m.do(ctx, o, id, offer)
-				})
+				}
 			}
 
-			all.Wait()
+			together(runs)
 
 			end := world{state: "", offered: true}
 			_, end.on = m.isOn(place{0, "custom:jitDeploy"})
@@ -2148,6 +2179,112 @@ func TestAtTheSameTime(t *testing.T) {
 			}
 
 			require.True(rt, explained, "no order explains it: from %+v\n%+v\nto %+v", before, operations, end)
+		})
+	})
+
+	t.Log("reached:", reached)
+}
+
+// An answer can start just before a request or a denial runs out, and end after
+// that. Whoever asks, waits or looks meanwhile must not hear that it is over,
+// and nobody is asked again for what then opens.
+func TestAnswerAcrossTheEnd(t *testing.T) {
+	reached := map[string]int{}
+	offer := access.Offer{Attr: "custom:jitDeploy", Opens: "Things", Max: access.Duration(2 * time.Hour)}
+
+	rapid.Check(t, func(rt *rapid.T) {
+		rapid.SyncTest(rt, func(rt *rapid.T) {
+			m := newModel(rt, reached)
+			defer func() { m.stop() }()
+
+			id := access.RequestID("")
+			do := func(kind string, person int) operation {
+				o := operation{kind: kind, person: person}
+				m.do(m.ctx, &o, id, offer)
+
+				return o
+			}
+
+			do("give offer", 0)
+			do("give right", 3)
+			do("give right", 4)
+
+			first := do("ask", 0)
+			id = first.id
+			life := 12 * time.Hour
+
+			denied := rapid.Bool().Draw(rt, "denied")
+			if denied {
+				require.Equal(rt, "yes", do("deny", 4).got)
+
+				life = time.Hour
+			}
+
+			if what := rapid.SampledFrom([]string{"", "", "", "lose POST", "lose GET", "endless"}).Draw(rt, "broken"); what != "" {
+				method, lose := strings.CutPrefix(what, "lose ")
+				m.tail.Lose(method, lose)
+				m.tail.Endless(!lose)
+			}
+
+			kinds := []string{"approve", "approve", "ask", "ask", "look", "wait", "wait", "deny"}
+			operations := make([]operation, rapid.IntRange(2, 6).Draw(rt, "operations"))
+			end := time.Now().Add(life)
+
+			// Drawn before anything runs: rapid ends a history in a draw.
+			runs := make([]func(), len(operations))
+
+			for i := range operations {
+				o := &operations[i]
+				o.kind = rapid.SampledFrom(kinds).Draw(rt, "kind")
+
+				if i == 0 {
+					o.kind = "approve"
+				}
+
+				if o.kind == "approve" || o.kind == "deny" {
+					o.person = rapid.SampledFrom([]int{4, 4, 3}).Draw(rt, "person")
+				}
+
+				start := time.Until(end) + drawMoment(rt, "start") - 4*time.Second + time.Duration(rapid.IntRange(-1, 1).Draw(rt, "a little"))
+				ctx := context.WithValue(m.ctx, delaysKey{}, drawDelays(rt, i+1, false))
+
+				runs[i] = func() {
+					time.Sleep(start) //nolint:forbidigo // synctest's clock
+
+					// Longer than any wait. Tailscale may never answer an ask.
+					limited, cancel := context.WithTimeout(ctx, 3*time.Hour)
+					defer cancel()
+
+					m.do(limited, o, id, offer)
+				}
+			}
+
+			together(runs)
+
+			opened := slices.ContainsFunc(operations, func(o operation) bool { return o.kind == "approve" && o.got == "yes" })
+			denied = denied || slices.ContainsFunc(operations, func(o operation) bool { return o.kind == "deny" && o.got == "yes" })
+			state := access.State(do("look", 0).got)
+			_, on := m.isOn(place{0, offer.Attr})
+
+			require.Equal(rt, opened, state == access.StateOpen, "%s %+v", state, operations)
+			require.Equal(rt, opened, on, "%+v", operations)
+
+			for _, o := range operations {
+				reached[fmt.Sprintf("denied=%t opened=%t %s %s", denied, opened, o.kind, o.got)]++
+
+				if !opened {
+					continue
+				}
+
+				require.True(rt, o.id == "" || o.id == id, "asked again for what opened: %+v", operations)
+				require.NotEqual(rt, string(access.StateExpired), o.got, "%+v", operations)
+				require.True(rt, denied || o.got != string(access.StateDenied), "%+v", operations)
+
+				// Who denied can still approve, and until then it is denied.
+				if o.kind == "wait" && o.got != string(access.StateDenied) {
+					require.Equal(rt, string(access.StateOpen), o.got, "%+v", operations)
+				}
+			}
 		})
 	})
 
