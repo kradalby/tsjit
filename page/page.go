@@ -152,10 +152,48 @@ type openAccess struct {
 	Until  time.Time
 }
 
-// open lists what the caller may close. It asks Tailscale, so the list is
+// closable lists what the caller may close, if it is open. An attribute has the
+// level that the policy gives it now. One that the policy no longer offers keeps
+// the level that it was opened for, which a restart forgets.
+func (s *server) closable(ctx context.Context, c policy.Caller) ([]openAccess, error) {
+	askers, err := s.Policy.Askers(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	type key struct {
+		device tailcfg.StableNodeID
+		attr   access.Attribute
+	}
+
+	var (
+		closable []openAccess
+		offered  = map[key]bool{}
+	)
+
+	for _, a := range askers {
+		for level, offer := range a.Request {
+			offered[key{a.Device.ID, offer.Attr}] = true
+
+			if c.MayApprove(level) {
+				closable = append(closable, openAccess{Device: a.Device, Level: level, Offer: offer})
+			}
+		}
+	}
+
+	for _, r := range s.Store.Opened() {
+		if !offered[key{r.Device.ID, r.Offer.Attr}] && c.MayApprove(r.Level) {
+			closable = append(closable, openAccess{Device: r.Device, Level: r.Level, Offer: r.Offer})
+		}
+	}
+
+	return closable, nil
+}
+
+// open lists what the caller may close now. It asks Tailscale, so the list is
 // right after a restart too. An error still comes with what was found.
 func (s *server) open(ctx context.Context, c policy.Caller) ([]openAccess, error) {
-	askers, err := s.Policy.Askers(ctx)
+	closable, err := s.closable(ctx, c)
 	if err != nil {
 		return nil, err
 	}
@@ -163,20 +201,22 @@ func (s *server) open(ctx context.Context, c policy.Caller) ([]openAccess, error
 	var (
 		open []openAccess
 		errs []error
+		read = map[tailcfg.StableNodeID]map[access.Attribute]time.Time{}
 	)
 
-	for _, a := range askers {
-		on, err := s.Store.Open(ctx, a.Device)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", a.Device.Name, err))
+	for _, o := range closable {
+		on, ok := read[o.Device.ID]
+		if !ok {
+			if on, err = s.Store.Open(ctx, o.Device); err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", o.Device.Name, err))
+			}
 
-			continue
+			read[o.Device.ID] = on
 		}
 
-		for level, offer := range a.Request {
-			if until, ok := on[offer.Attr]; ok && c.MayApprove(level) {
-				open = append(open, openAccess{Device: a.Device, Level: level, Offer: offer, Until: until})
-			}
+		if until, ok := on[o.Offer.Attr]; ok {
+			o.Until = until
+			open = append(open, o)
 		}
 	}
 
@@ -329,24 +369,27 @@ func (s *server) close(w http.ResponseWriter, r *http.Request, c policy.Caller) 
 		return
 	}
 
-	askers, err := s.Policy.Askers(r.Context())
-	i := slices.IndexFunc(askers, func(a policy.Caller) bool { return a.Device.ID == device })
-
-	switch {
-	case err != nil:
+	closable, err := s.closable(r.Context(), c)
+	if err != nil {
 		s.showIndex(w, r, c, http.StatusBadGateway, "The list of devices is not available, so this is still open.")
-
-		return
-	case i < 0:
-		s.problem(w, r, c, http.StatusNotFound, "This device cannot ask for anything now.")
 
 		return
 	}
 
-	if err := s.Store.Close(r.Context(), askers[i].Device, level, c.Person); err != nil {
-		s.showIndex(w, r, c, http.StatusBadGateway, "This is still open. The error: "+err.Error())
+	closable = slices.DeleteFunc(closable, func(o openAccess) bool { return o.Device.ID != device || o.Level != level })
+	if len(closable) == 0 {
+		s.problem(w, r, c, http.StatusNotFound, "tsjit does not know this access. If it is still open, it ends by itself, "+
+			"or you can remove the attribute in the Tailscale admin console.")
 
 		return
+	}
+
+	for _, o := range closable {
+		if err := s.Store.Close(r.Context(), o.Device, level, o.Offer.Attr, c.Person); err != nil {
+			s.showIndex(w, r, c, http.StatusBadGateway, "This is still open. The error: "+err.Error())
+
+			return
+		}
 	}
 
 	http.Redirect(w, r, "/", http.StatusSeeOther)

@@ -97,6 +97,10 @@ $ curl -s https://tsjit.example.ts.net:8443/v1/requests --json '{"level": "deplo
 ## Good to know
 
 - Access is for the device. Every agent on it gets it.
+- When the policy drops an offer, what is open under it stays open until its end
+  time. The page still lists it for who may approve that level, until tsjit
+  restarts: then nothing says which level it was. To close it after that, remove
+  the attribute in the Tailscale admin console.
 - Tailscale removes an attribute within a few minutes after its end time.
 - The reason comes from an agent and is not checked. It goes to Tailscale's
   audit log with the approver's name, but not to Discord or tsjit's log.

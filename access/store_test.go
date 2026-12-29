@@ -486,7 +486,7 @@ func TestClose(t *testing.T) {
 	_, err := f.Decide(t.Context(), r.ID, ada, half)
 	require.NoError(t, err)
 
-	require.NoError(t, f.Close(t.Context(), box, "deploy", grace))
+	require.NoError(t, f.Close(t.Context(), box, "deploy", deploy.Attr, grace))
 	require.False(t, f.isSet())
 
 	got, err := f.Get(r.ID)
@@ -494,7 +494,7 @@ func TestClose(t *testing.T) {
 	require.Equal(t, StateEnded, got.State)
 
 	// Closing twice is fine.
-	require.NoError(t, f.Close(t.Context(), box, "deploy", grace))
+	require.NoError(t, f.Close(t.Context(), box, "deploy", deploy.Attr, grace))
 }
 
 // Every change that a page shows must wake it.
@@ -529,7 +529,7 @@ func TestChanged(t *testing.T) {
 		_, err := f.Decide(t.Context(), r.ID, ada, half)
 		require.NoError(t, err)
 	})
-	woken("close", func() { require.NoError(t, f.Close(t.Context(), box, "deploy", grace)) })
+	woken("close", func() { require.NoError(t, f.Close(t.Context(), box, "deploy", deploy.Attr, grace)) })
 }
 
 func TestCloseFails(t *testing.T) {
@@ -540,7 +540,7 @@ func TestCloseFails(t *testing.T) {
 	require.NoError(t, err)
 
 	f.api.Refuse(http.MethodDelete, "down")
-	require.ErrorContains(t, f.Close(t.Context(), box, "deploy", ada), "down")
+	require.ErrorContains(t, f.Close(t.Context(), box, "deploy", deploy.Attr, ada), "down")
 
 	got, err := f.Get(r.ID)
 	require.NoError(t, err)

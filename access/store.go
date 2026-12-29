@@ -186,22 +186,28 @@ func (e *entry) view() Request {
 	return r
 }
 
-// find returns the live request of a device for a level, if there is one. The
-// caller holds mu.
+// find returns the request of a device for a level that waits or was denied, if
+// there is one. The caller holds mu.
 func (s *Store) find(d tailcfg.StableNodeID, l Level) *entry {
 	for _, e := range s.requests {
 		if e.Device.ID != d || e.Level != l {
 			continue
 		}
 
-		switch r := e.view(); r.State {
-		case StateWaiting, StateOpen:
+		if r := e.view(); r.State == StateWaiting || r.State == StateDenied && time.Now().Before(r.Until) {
 			return e
-		case StateDenied:
-			if time.Now().Before(r.Until) {
-				return e
-			}
-		case StateExpired, StateEnded:
+		}
+	}
+
+	return nil
+}
+
+// opened returns the request that opened an attribute, if it is still open as
+// far as the store knows. The caller holds mu.
+func (s *Store) opened(d tailcfg.StableNodeID, a Attribute) *entry {
+	for _, e := range s.requests {
+		if e.Device.ID == d && e.Offer.Attr == a && e.view().State == StateOpen {
+			return e
 		}
 	}
 
@@ -216,11 +222,10 @@ func (s *Store) Ask(ctx context.Context, d Device, l Level, reason Reason) (Requ
 		return Request{}, err
 	}
 
-	if r, ok, err := s.pending(d, l); ok {
+	r, before, err := s.pending(d, l, offer.Attr)
+	if r.ID != "" {
 		return r, err
 	}
-
-	before := s.opened(d, l)
 
 	open, err := s.Open(ctx, d)
 	if err != nil {
@@ -248,39 +253,28 @@ func (s *Store) Ask(ctx context.Context, d Device, l Level, reason Reason) (Requ
 	return r, nil
 }
 
-// pending answers an ask from memory, if a request waits or was denied.
-func (s *Store) pending(d Device, l Level) (Request, bool, error) {
+// pending answers an ask from memory, if a request waits or was denied. If not,
+// it returns what opened the attribute: Tailscale knows better if that is still
+// open.
+func (s *Store) pending(d Device, l Level, a Attribute) (Request, *entry, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	e := s.find(d.ID, l)
-	if e == nil {
-		return Request{}, false, nil
+	if e := s.find(d.ID, l); e != nil {
+		return e.answer()
 	}
 
-	switch r := e.view(); r.State {
-	case StateWaiting:
-		return r, true, nil
-	case StateDenied:
-		return r, true, ErrDenied
-	case StateOpen, StateExpired, StateEnded:
-		// Tailscale knows better if it is still open.
-	}
-
-	return Request{}, false, nil
+	return Request{}, s.opened(d.ID, a), nil
 }
 
-// opened returns the request of a device whose access to a level is open, as
-// far as the store knows, or nil.
-func (s *Store) opened(d Device, l Level) *entry {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if e := s.find(d.ID, l); e != nil && e.State == StateOpen {
-		return e
+// answer is what an ask gets for a request that waits or was denied.
+func (e *entry) answer() (Request, *entry, error) {
+	r := e.view()
+	if r.State == StateDenied {
+		return r, nil, ErrDenied
 	}
 
-	return nil
+	return r, nil, nil
 }
 
 // add makes a request, unless the level is open or another call was faster.
@@ -288,24 +282,27 @@ func (s *Store) opened(d Device, l Level) *entry {
 func (s *Store) add(
 	d Device, l Level, offer Offer, reason Reason, until time.Time, isOpen bool, before *entry,
 ) (Request, bool, error) {
-	if r, ok, err := s.pending(d, l); ok {
-		return r, false, err
-	}
-
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	e := s.find(d.ID, l)
+	if e := s.find(d.ID, l); e != nil {
+		r, _, err := e.answer()
+
+		return r, false, err
+	}
+
+	e := s.opened(d.ID, offer.Attr)
+	if e != nil && e != before {
+		until, isOpen = e.Until, true
+	}
 
 	switch {
-	case e != nil && e.State == StateOpen && (isOpen || e != before):
+	case isOpen && e != nil && e.Level == l:
 		return e.view(), false, nil
 	case isOpen:
 		return Request{Device: d, Level: l, Offer: offer, State: StateOpen, Until: until}, false, nil
-	case e != nil && e.State == StateOpen:
-		e.State, e.Until = StateEnded, time.Now()
-	case e != nil:
-		return e.view(), false, nil
+	default:
+		s.end(d.ID, offer.Attr)
 	}
 
 	for id, old := range s.requests {
@@ -339,21 +336,28 @@ func (s *Store) Get(id RequestID) (Request, error) {
 }
 
 // Waiting returns the requests that nobody answered yet, oldest first.
-func (s *Store) Waiting() []Request {
+func (s *Store) Waiting() []Request { return s.in(StateWaiting) }
+
+// Opened returns what this Store opened and did not close, by its end. Only
+// Tailscale knows if it is still open.
+func (s *Store) Opened() []Request { return s.in(StateOpen) }
+
+// in returns the requests in a state, by its end.
+func (s *Store) in(state State) []Request {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	var waiting []Request
+	var requests []Request
 
 	for _, e := range s.requests {
-		if r := e.view(); r.State == StateWaiting {
-			waiting = append(waiting, r)
+		if r := e.view(); r.State == state {
+			requests = append(requests, r)
 		}
 	}
 
-	slices.SortFunc(waiting, func(a, b Request) int { return a.Until.Compare(b.Until) })
+	slices.SortFunc(requests, func(a, b Request) int { return a.Until.Compare(b.Until) })
 
-	return waiting
+	return requests
 }
 
 // Wait returns the device's request when somebody answers it, or as it stands
@@ -465,6 +469,12 @@ func (s *Store) Decide(ctx context.Context, id RequestID, by Person, answer Deci
 	defer s.mu.Unlock()
 
 	e := s.requests[id]
+
+	if isApproval {
+		// Under another level's name, say, before the policy changed.
+		s.end(r.Device.ID, r.Offer.Attr)
+	}
+
 	e.State, e.Until, e.AnsweredBy, e.Offer = state, until, by, r.Offer
 
 	if !changedMind {
@@ -555,8 +565,17 @@ func (s *Store) Open(ctx context.Context, d Device) (map[Attribute]time.Time, er
 	return on, nil
 }
 
-// Close ends the access of a device to a level at once.
-func (s *Store) Close(ctx context.Context, d Device, l Level, by Person) error {
+// end marks what opened an attribute as over. The caller holds mu.
+func (s *Store) end(d tailcfg.StableNodeID, a Attribute) {
+	if e := s.opened(d, a); e != nil {
+		e.State, e.Until = StateEnded, time.Now()
+		s.change()
+	}
+}
+
+// Close removes an attribute that opens a level on a device. It does not ask if
+// the policy still offers the level: what is open must have a way to close.
+func (s *Store) Close(ctx context.Context, d Device, l Level, a Attribute, by Person) error {
 	s.answering.Lock()
 	defer s.answering.Unlock()
 
@@ -567,12 +586,7 @@ func (s *Store) Close(ctx context.Context, d Device, l Level, by Person) error {
 		return err
 	}
 
-	offer, err := s.cfg.Rights.Offer(ctx, d, l)
-	if err != nil {
-		return err
-	}
-
-	if err := s.cfg.Attributes.Delete(ctx, d.ID, offer.Attr); err != nil {
+	if err := s.cfg.Attributes.Delete(ctx, d.ID, a); err != nil {
 		s.metrics.tailscaleErrors.Inc()
 		s.cfg.Log.ErrorContext(ctx, "closing access", "device", d.Name, "level", l, "err", err)
 
@@ -585,10 +599,7 @@ func (s *Store) Close(ctx context.Context, d Device, l Level, by Person) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if e := s.find(d.ID, l); e != nil && e.State == StateOpen {
-		e.State, e.Until = StateEnded, time.Now()
-		s.change()
-	}
+	s.end(d.ID, a)
 
 	return nil
 }
