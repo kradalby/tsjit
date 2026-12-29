@@ -27,6 +27,7 @@ import (
 
 const (
 	maxForm      = 4 << 10
+	openTimeout  = 10 * time.Second
 	staticPrefix = "/static/"
 )
 
@@ -193,6 +194,10 @@ func (s *server) closable(ctx context.Context, c policy.Caller) ([]openAccess, e
 // open lists what the caller may close now. It asks Tailscale, so the list is
 // right after a restart too. An error still comes with what was found.
 func (s *server) open(ctx context.Context, c policy.Caller) ([]openAccess, error) {
+	// For all devices together: what waits for the caller comes after this.
+	ctx, cancel := context.WithTimeout(ctx, openTimeout)
+	defer cancel()
+
 	closable, err := s.closable(ctx, c)
 	if err != nil {
 		return nil, err
