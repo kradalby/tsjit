@@ -39,7 +39,7 @@ shows that.
         "request": {
           "deploy": {
             "attr":  "custom:jitDeploy",
-            "opens": "Root on web",
+            "opens": "SSH port on web",
             "max":   "2h",
           },
         },
@@ -71,8 +71,9 @@ shows that.
   letter.
 - `max` is from a minute to 12 hours. A person picks 30 minutes, 2 hours or 8
   hours, as far as `max` allows, or `max` itself if it is under 30 minutes.
-- `opens` is what the person reads. Change it whenever you change what the gated
-  grant opens, and close what is open first: that gets the new grant at once.
+- `opens` is what the person reads. When you change what the gated grant opens,
+  change `opens` and take a new `attr` too. With the old `attr`, access that a
+  person approved before gets the new grant at once.
 - Two levels of one device cannot share an attribute.
 - A value that tsjit does not fully understand refuses that caller everything.
 - A tagged device never approves, whatever its grant says. The device that asks
@@ -106,9 +107,9 @@ $ curl -s https://tsjit.example.ts.net:8443/v1/requests --json '{"level": "deplo
 
 - Access is for the device. Every agent on it gets it.
 - When the policy drops an offer, what is open under it stays open until its end
-  time. The page still lists it for who may approve that level, until tsjit
-  restarts: then nothing says which level it was. To close it after that, remove
-  the attribute in the Tailscale admin console. If another level has the
+  time. The page still lists it for who may approve that level, if tsjit has not
+  restarted since the approval. After a restart nothing says which level it was:
+  remove the attribute in the Tailscale admin console. If another level has the
   attribute now, who may approve that one closes it instead.
 - Tailscale removes an attribute within a few minutes after its end time.
 - The reason comes from an agent and is not checked. It goes to Tailscale's

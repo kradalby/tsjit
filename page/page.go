@@ -362,7 +362,7 @@ func explain(err error) (int, string) {
 				"If the list of what is open has it, close it there. If not, look at the device in the Tailscale admin console. The error: " + failed.Err.Error()
 		}
 
-		return http.StatusBadGateway, "This failed, and the access is not open. Tailscale said: " + failed.Err.Error()
+		return http.StatusBadGateway, "This approval failed and left nothing open. Tailscale said: " + failed.Err.Error()
 	}
 
 	switch {
