@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -48,7 +49,13 @@ type fixture struct {
 	store   *access.Store
 	tailnet *tailscaletest.Tailnet
 	api     *tailscaletest.API
+	// reads counts what tsjit asked Tailscale about devices.
+	reads atomic.Int64
 }
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func newFixture(t testing.TB) *fixture {
 	t.Helper()
@@ -75,7 +82,15 @@ func newFixture(t testing.TB) *fixture {
 	reader, err := policy.NewReader(f.tailnet, log)
 	require.NoError(t, err)
 
-	ts, err := access.NewTailscale(access.TailscaleConfig{HTTP: f.api.Client()})
+	ts, err := access.NewTailscale(access.TailscaleConfig{HTTP: &http.Client{
+		Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+			if r.Method == http.MethodGet {
+				f.reads.Add(1)
+			}
+
+			return f.api.RoundTrip(r)
+		}),
+	}})
 	require.NoError(t, err)
 
 	f.store, err = access.New(access.Config{
@@ -774,6 +789,54 @@ func TestIndexStream(t *testing.T) {
 
 	require.Equal(t, http.StatusSeeOther, f.post(t, tablet, path, deny).Code)
 	require.NotContains(t, next(t, events).data, path)
+}
+
+// The list of what is open is live too, but does not ask Tailscale all the time.
+func TestOpenStream(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		path := f.ask(t, "Deploy the page")
+		require.Contains(t, f.get(t, phone, "/").Body.String(), `hx-sse:connect="/events/open?seen=`)
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		r := httptest.NewRequestWithContext(ctx, http.MethodGet, "https://"+host+"/events/open", nil)
+		r.RemoteAddr = phone
+		w := httptest.NewRecorder()
+
+		go f.ServeHTTP(w, r)
+
+		hears := func(want string) {
+			t.Helper()
+			synctest.Wait()
+			require.Contains(t, w.Body.String(), want)
+			w.Body.Reset()
+		}
+
+		hears("Nothing is open")
+		require.Equal(t, http.StatusSeeOther, f.post(t, tablet, path, halfHour).Code)
+		hears("Close now")
+		require.Equal(t, http.StatusSeeOther, f.post(t, tablet, "/close", closeDeploy).Code)
+		hears("Nothing is open")
+
+		// From before a restart, so no request changes when it is closed.
+		f.api.Set("nBox", "custom:jitDeploy", tailscaletest.Attribute{Value: true, Expiry: time.Now().Add(20 * time.Minute)})
+		time.Sleep(reread + refresh) //nolint:forbidigo // the bubble's clock
+		hears("Close now")
+		require.Equal(t, http.StatusSeeOther, f.post(t, tablet, "/close", closeDeploy).Code)
+		hears("Nothing is open")
+
+		f.api.Set("nBox", "custom:jitDeploy", tailscaletest.Attribute{Value: true, Expiry: time.Now().Add(20 * time.Minute)})
+		time.Sleep(reread + refresh) //nolint:forbidigo // the bubble's clock
+		hears("Close now")
+
+		before := f.reads.Load()
+
+		time.Sleep(15 * time.Minute) //nolint:forbidigo // the bubble's clock
+		hears("Nothing is open")
+		require.LessOrEqual(t, f.reads.Load()-before, int64(3))
+	})
 }
 
 // busyBrowser lets something happen while it takes its first event.

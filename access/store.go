@@ -674,7 +674,20 @@ func (s *Store) Close(ctx context.Context, d Device, l Level, a Attribute, by Pe
 		return err
 	}
 
-	if err := s.remove(ctx, d, a); err != nil {
+	err := s.remove(ctx, d, a)
+
+	s.mu.Lock()
+
+	if err == nil {
+		s.end(d.ID, a)
+		delete(s.tried, place{d.ID, a})
+	}
+
+	// Also if no request here opened it.
+	s.change()
+	s.mu.Unlock()
+
+	if err != nil {
 		s.metrics.tailscaleErrors.Inc()
 		s.cfg.Log.ErrorContext(ctx, "closing access", "device", d.Name, "level", l, "err", err)
 
@@ -683,12 +696,6 @@ func (s *Store) Close(ctx context.Context, d Device, l Level, a Attribute, by Pe
 
 	s.metrics.answers.WithLabelValues("close").Inc()
 	s.cfg.Log.InfoContext(ctx, "access closed", "device", d.Name, "level", l, "person", by.Name)
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	s.end(d.ID, a)
-	delete(s.tried, place{d.ID, a})
 
 	return nil
 }

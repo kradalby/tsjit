@@ -40,6 +40,9 @@ const (
 	// refresh is how old an open page can be after only time or the policy
 	// changed something.
 	refresh = 15 * time.Second
+	// reread is how old an open list can be after something happened outside of
+	// tsjit, with the time that a hung read takes.
+	reread = 5*time.Minute + refresh + 10*time.Second
 )
 
 var (
@@ -113,9 +116,13 @@ type tab struct {
 type watch struct {
 	person int
 	path   string
-	// asked is nil for the list.
+	// asked is nil for the lists.
 	asked *asked
-	sink  *sink
+	// open means the list of what is open, not the one of what waits.
+	open bool
+	// outside is the value of the model that the list can know of.
+	outside int
+	sink    *sink
 	// shows is the part of the page that the stream replaces.
 	shows string
 	leave context.CancelFunc
@@ -196,6 +203,9 @@ type model struct {
 	// changed something. seen is when that was judged.
 	stale bool
 	seen  time.Time
+	// outside counts what happened to Tailscale without tsjit, last at then.
+	outside int
+	then    time.Time
 
 	// line is how the running tsjit reaches Tailscale.
 	line *line
@@ -887,6 +897,7 @@ func (m *model) closeForm(p place) url.Values {
 func (m *model) remove(t *rapid.T) {
 	p, _ := drawOpen(t, m)
 	m.tail.Set(m.tailnet.Peers[p.device].ID, string(p.attr), tailscaletest.Attribute{Value: true, Expiry: time.Now().Add(-time.Hour)})
+	m.elsewhere()
 	delete(m.approved, p)
 	delete(m.suspect, p)
 }
@@ -1067,13 +1078,19 @@ func (m *model) watch(t *rapid.T) {
 	}
 
 	w := &watch{person: drawPerson(t, m), path: "/", sink: &sink{header: http.Header{}}}
+	events := "/events"
+
 	if len(m.asked) > 0 && rapid.Bool().Draw(t, "one request") {
 		w.asked = drawAsked(t, m)
 		w.path += "r/" + string(w.asked.id)
+		events = w.path + events
+	} else if w.open = rapid.Bool().Draw(t, "what is open"); w.open {
+		w.outside = m.outside
+		events += "/open"
 	}
 
 	if !m.mayLookAt(w.person, w.asked) {
-		status, _ := m.get(w.person, strings.TrimSuffix(w.path, "/")+"/events")
+		status, _ := m.get(w.person, events)
 		require.Equal(t, http.StatusForbidden, status)
 
 		return
@@ -1112,10 +1129,27 @@ func (m *model) load(t *rapid.T, w *watch) (string, string) {
 	status, body := m.get(w.person, w.path)
 	require.Equal(t, http.StatusOK, status, body)
 
-	part := liveRE.FindStringSubmatch(body)
-	require.NotNil(t, part, body)
+	parts := liveRE.FindAllStringSubmatch(body, -1)
+	require.NotEmpty(t, parts, body)
+
+	part := parts[0]
+	if w.open {
+		part = parts[1]
+	}
 
 	return html.UnescapeString(part[1]), ordered(part[2])
+}
+
+// elsewhere notes that Tailscale changed without tsjit.
+func (m *model) elsewhere() { m.outside, m.then = m.outside+1, time.Now() }
+
+// knows reports whether an open page must be up to date.
+func (m *model) knows(w *watch) bool {
+	if time.Since(m.then) > reread {
+		w.outside = m.outside
+	}
+
+	return m.mayLookAt(w.person, w.asked) && (!w.open || w.outside == m.outside)
 }
 
 // ordered sorts the requests of a list. Two that came at the same moment, which
@@ -1213,7 +1247,7 @@ func (m *model) settle(t *rapid.T) {
 			continue
 		}
 
-		if !open {
+		if !open || !m.knows(w) {
 			continue
 		}
 
@@ -1238,6 +1272,7 @@ func (m *model) breakTailscale(t *rapid.T) {
 		"lose POST", "lose GET", "lose DELETE",
 	}).Draw(t, "what")
 	m.broken[what] = !m.broken[what]
+	m.elsewhere()
 
 	switch method, lose := strings.CutPrefix(what, "lose "); {
 	case what == "forget":
@@ -1265,6 +1300,7 @@ func (m *model) repairTailscale(*rapid.T) {
 	m.tail.Forget(false)
 	m.tail.Endless(false)
 	clear(m.broken)
+	m.elsewhere()
 }
 
 func pass(t *rapid.T, unit time.Duration, most int) {
@@ -1332,10 +1368,14 @@ func (m *model) check(t *rapid.T) {
 	// While reads are lost, to load a page takes long enough to change it.
 	if !m.stale && !m.broken["lose GET"] {
 		for _, w := range m.watches {
-			if m.mayLookAt(w.person, w.asked) {
+			if m.knows(w) {
 				m.reached["live"]++
 
 				_, now := m.load(t, w)
+				if w.open && strings.Contains(now, "Close now") {
+					m.reached["live and open"]++
+				}
+
 				require.Equal(t, now, w.shows, "a change did not reach an open page")
 			}
 		}
@@ -1640,6 +1680,7 @@ func (m *model) setByHand(t *rapid.T) {
 	m.tail.Set(m.tailnet.Peers[p.device].ID, string(p.attr), attr)
 	m.approved[p] = attr.Expiry
 	delete(m.suspect, p)
+	m.elsewhere()
 }
 
 // move gives a device another address, or swaps it with another device.

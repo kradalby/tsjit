@@ -3,6 +3,7 @@
 package page
 
 import (
+	"cmp"
 	"context"
 	"embed"
 	"errors"
@@ -26,8 +27,11 @@ import (
 )
 
 const (
-	maxForm      = 4 << 10
-	openTimeout  = 10 * time.Second
+	maxForm     = 4 << 10
+	openTimeout = 10 * time.Second
+	// reread is how long an open list goes without asking Tailscale, if nobody
+	// answers anything. Then it finds what happened outside of tsjit.
+	reread       = 5 * time.Minute
 	staticPrefix = "/static/"
 )
 
@@ -65,6 +69,7 @@ func New(cfg Config) (http.Handler, error) {
 	mux.HandleFunc("GET /{$}", s.approver(s.index))
 	mux.Handle("GET "+htmxsse.Prefix, htmxsse.Handler())
 	mux.HandleFunc("GET /events", s.approver(s.indexEvents))
+	mux.HandleFunc("GET /events/open", s.approver(s.openEvents))
 	mux.HandleFunc("GET /r/{id}", s.approver(s.request))
 	mux.HandleFunc("GET /r/{id}/events", s.approver(s.requestEvents))
 	mux.HandleFunc("POST /r/{id}", s.approver(s.answer))
@@ -129,12 +134,10 @@ func (s *server) index(w http.ResponseWriter, r *http.Request, c policy.Caller) 
 }
 
 func (s *server) showIndex(w http.ResponseWriter, r *http.Request, c policy.Caller, status int, notice string) {
-	open, err := s.open(r.Context(), c)
-	if err != nil {
-		s.Log.ErrorContext(r.Context(), "page: listing open access", "err", err)
-	}
+	open := openNode(s.open(r.Context(), c, &reading{}))
 
-	s.write(w, r, status, "tsjit", c, noticeNode(notice), liveNode("/events", waitingNode(s.waitingFor(c))), openNode(open, err != nil))
+	s.write(w, r, status, "tsjit", c, noticeNode(notice),
+		liveNode("/events", waitingNode(s.waitingFor(c))), liveNode("/events/open", open))
 }
 
 func (s *server) waitingFor(c policy.Caller) []access.Request {
@@ -143,6 +146,30 @@ func (s *server) waitingFor(c policy.Caller) []access.Request {
 
 func (s *server) indexEvents(w http.ResponseWriter, r *http.Request, _ policy.Caller) {
 	s.stream(w, r, func(c policy.Caller) (elem.Node, bool) { return waitingNode(s.waitingFor(c)), true })
+}
+
+// openEvents is a stream of its own, so that no request waits for Tailscale.
+func (s *server) openEvents(w http.ResponseWriter, r *http.Request, _ policy.Caller) {
+	var last reading
+
+	s.stream(w, r, func(c policy.Caller) (elem.Node, bool) { return openNode(s.open(r.Context(), c, &last)), true })
+}
+
+// reading is what Tailscale said for one page.
+type reading struct {
+	at      time.Time
+	changed <-chan struct{}
+	on      map[tailcfg.StableNodeID]map[access.Attribute]time.Time
+	failed  bool
+}
+
+func (r *reading) isOld() bool {
+	select {
+	case <-r.changed:
+		return true
+	default:
+		return time.Since(r.at) >= reread
+	}
 }
 
 // openAccess is one level that is open on a device.
@@ -191,45 +218,52 @@ func (s *server) closable(ctx context.Context, c policy.Caller) ([]openAccess, e
 	return closable, nil
 }
 
-// open lists what the caller may close now. It asks Tailscale, so the list is
-// right after a restart too. An error still comes with what was found.
-func (s *server) open(ctx context.Context, c policy.Caller) ([]openAccess, error) {
-	// For all devices together: what waits for the caller comes after this.
+// open lists what the caller may close now, and whether something is missing. It
+// asks Tailscale, so the list is right after a restart too.
+func (s *server) open(ctx context.Context, c policy.Caller, last *reading) ([]openAccess, bool) {
+	// For all devices together.
 	ctx, cancel := context.WithTimeout(ctx, openTimeout)
 	defer cancel()
 
-	closable, err := s.closable(ctx, c)
-	if err != nil {
-		return nil, err
+	if last.isOld() {
+		*last = reading{
+			at: time.Now(), changed: s.Store.Changed(), on: map[tailcfg.StableNodeID]map[access.Attribute]time.Time{},
+		}
 	}
 
-	var (
-		open []openAccess
-		errs []error
-		read = map[tailcfg.StableNodeID]map[access.Attribute]time.Time{}
-	)
+	closable, err := s.closable(ctx, c)
+	if err != nil {
+		s.Log.ErrorContext(ctx, "page: listing devices", "err", err)
+
+		return nil, true
+	}
+
+	var open []openAccess
 
 	for _, o := range closable {
-		on, ok := read[o.Device.ID]
+		on, ok := last.on[o.Device.ID]
 		if !ok {
 			if on, err = s.Store.Open(ctx, o.Device); err != nil {
-				errs = append(errs, fmt.Errorf("%s: %w", o.Device.Name, err))
+				s.Log.ErrorContext(ctx, "page: listing open access", "device", o.Device.Name, "err", err)
+
+				last.failed = true
 			}
 
-			read[o.Device.ID] = on
+			last.on[o.Device.ID] = on
 		}
 
-		if until, ok := on[o.Offer.Attr]; ok {
+		if until, ok := on[o.Offer.Attr]; ok && (until.IsZero() || time.Now().Before(until)) {
 			o.Until = until
 			open = append(open, o)
 		}
 	}
 
 	slices.SortFunc(open, func(a, b openAccess) int {
-		return strings.Compare(a.Device.Name+" "+string(a.Level), b.Device.Name+" "+string(b.Level))
+		return cmp.Or(strings.Compare(a.Device.Name, b.Device.Name), cmp.Compare(a.Level, b.Level),
+			cmp.Compare(a.Device.ID, b.Device.ID), cmp.Compare(a.Offer.Attr, b.Offer.Attr))
 	})
 
-	return open, errors.Join(errs...)
+	return open, last.failed
 }
 
 // find returns the request in the path if the caller may answer it, or
