@@ -575,7 +575,7 @@ func (s *Store) open(ctx context.Context, r Request, until time.Time, by Person)
 
 	s.metrics.tailscaleErrors.Inc()
 	s.cfg.Log.ErrorContext(ctx, "opening access", "request", r.ID,
-		"device", r.Device.Name, "level", r.Level, "may_be_open", failed.MayBeOpen, "err", err)
+		"device", r.Device.Name, "level", r.Level, "person", by.Name, "may_be_open", failed.MayBeOpen, "err", err)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -689,7 +689,7 @@ func (s *Store) Close(ctx context.Context, d Device, l Level, a Attribute, by Pe
 
 	if err != nil {
 		s.metrics.tailscaleErrors.Inc()
-		s.cfg.Log.ErrorContext(ctx, "closing access", "device", d.Name, "level", l, "err", err)
+		s.cfg.Log.ErrorContext(ctx, "closing access", "device", d.Name, "level", l, "person", by.Name, "err", err)
 
 		return fmt.Errorf("closing access: %w", err)
 	}

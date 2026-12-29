@@ -1,6 +1,7 @@
 package access
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"log/slog"
@@ -51,6 +52,7 @@ type fixture struct {
 
 	api    *tailscaletest.API
 	policy policyFake
+	log    bytes.Buffer
 	told   []Request
 	tell   error
 }
@@ -75,7 +77,7 @@ func newFixture(t testing.TB) *fixture {
 		Rights:     f.policy,
 		Notifier:   f,
 		Registerer: prometheus.NewRegistry(),
-		Log:        slog.New(slog.DiscardHandler),
+		Log:        slog.New(slog.NewTextHandler(&f.log, nil)),
 	})
 	require.NoError(t, err)
 
@@ -542,6 +544,46 @@ func TestCloseOutlivesItsRequest(t *testing.T) {
 
 	require.NoError(t, f.Close(ctx, box, "deploy", deploy.Attr, ada))
 	require.False(t, f.isSet())
+}
+
+// The log says who did what, also when it failed, but not why the agent asked.
+func TestLog(t *testing.T) {
+	f := newFixture(t)
+	logs := func(message string, more ...string) {
+		t.Helper()
+
+		line := f.log.String()
+		f.log.Reset()
+
+		for _, want := range append(more, `msg="`+message+`"`, "device=box", "level=deploy") {
+			require.Contains(t, line, want)
+		}
+
+		require.NotContains(t, line, "Deploy the page")
+	}
+
+	r := f.ask(t)
+	logs("access requested", "request="+string(r.ID))
+
+	f.api.Refuse(http.MethodPost, "down")
+
+	_, err := f.Decide(t.Context(), r.ID, ada, half)
+	require.Error(t, err)
+	logs("opening access", "person=Ada", "err=")
+
+	f.api.Refuse(http.MethodPost, "")
+
+	_, err = f.Decide(t.Context(), r.ID, ada, half)
+	require.NoError(t, err)
+	logs("access answered", "answer=approve", "person=Ada")
+
+	f.api.Refuse(http.MethodDelete, "down")
+	require.Error(t, f.Close(t.Context(), box, "deploy", deploy.Attr, grace))
+	logs("closing access", "person=Grace", "err=")
+
+	f.api.Refuse(http.MethodDelete, "")
+	require.NoError(t, f.Close(t.Context(), box, "deploy", deploy.Attr, grace))
+	logs("access closed", "person=Grace")
 }
 
 // Every change that a page shows must wake it.
