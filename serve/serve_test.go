@@ -1664,6 +1664,29 @@ func (m *model) do(ctx context.Context, o *operation, id access.RequestID, offer
 	o.end = time.Now()
 }
 
+func drawMoment(t *rapid.T, what string) time.Duration {
+	return time.Duration(rapid.IntRange(0, 6).Draw(t, what)) * time.Second
+}
+
+// drawDelays returns the delays of operation i. If it is one of the first
+// three that make and approve a new request, the first one reads at once and
+// hears of it after the others.
+func drawDelays(t *rapid.T, i int, fresh bool) *delays {
+	switch {
+	case fresh && i == 0:
+		return &delays{left: []time.Duration{0, 5 * time.Second}}
+	case fresh:
+		return &delays{}
+	}
+
+	d := &delays{}
+	for range 4 {
+		d.left = append(d.left, drawMoment(t, "takes")+time.Duration(i+1)*100)
+	}
+
+	return d
+}
+
 // What people, agents and the policy do at the same time comes out as if they
 // did it one after another.
 func TestAtTheSameTime(t *testing.T) {
@@ -1726,28 +1749,9 @@ func TestAtTheSameTime(t *testing.T) {
 				all        sync.WaitGroup
 			)
 
-			moments := func(what string) time.Duration {
-				return time.Duration(rapid.IntRange(0, 6).Draw(rt, what)) * time.Second
-			}
-
-			// Chance rarely takes a right from somebody whose answer waits for
-			// another one to finish.
-			script := len(operations) > 2 && rapid.Bool().Draw(rt, "script")
-			fresh := script && w.state == access.StateEnded
-
-			if fresh {
-				// Or approves what one ask made while another ask still reads.
-				operations[0], operations[1] = operation{kind: "ask"}, operation{kind: "ask"}
-				operations[2] = operation{kind: "approve new", person: 4}
-			} else if script {
-				operations[0] = operation{kind: rapid.SampledFrom([]string{"close", "approve"}).Draw(rt, "slow"), person: 3}
-				operations[1] = operation{kind: rapid.SampledFrom([]string{"approve", "close", "deny"}).Draw(rt, "queued"), person: 4}
-				operations[2] = operation{kind: "take right", person: 4}
-			}
-
 			for i := range operations {
 				o := &operations[i]
-				start := moments("start") / 2
+				start := drawMoment(rt, "start") / 2
 
 				if script && i < 3 {
 					start = time.Duration(i) * time.Second
@@ -1758,20 +1762,7 @@ func TestAtTheSameTime(t *testing.T) {
 				// A little apart, so that a replay has the same order.
 				start += time.Duration(i + 1)
 
-				d := &delays{}
-				for range 4 {
-					d.left = append(d.left, moments("takes")+time.Duration(i+1)*100)
-				}
-
-				if fresh && i < 3 {
-					// The first reads at once, and hears of it after the others.
-					d.left = []time.Duration{0, 0}
-					if i == 0 {
-						d.left[1] = 5 * time.Second
-					}
-				}
-
-				ctx := context.WithValue(m.ctx, delaysKey{}, d)
+				ctx := context.WithValue(m.ctx, delaysKey{}, drawDelays(rt, i, fresh && i < 3))
 
 				all.Go(func() {
 					time.Sleep(start) //nolint:forbidigo // synctest's clock
