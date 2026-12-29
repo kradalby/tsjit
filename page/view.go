@@ -187,7 +187,10 @@ func buttonsNode(path string, r access.Request) elem.Node {
 		))
 	}
 
-	form := []elem.Node{elem.Div(attrs.Props{attrs.Class: "times"}, times...)}
+	form := []elem.Node{
+		hidden("offer", r.Offer.Digest()),
+		elem.Div(attrs.Props{attrs.Class: "times"}, times...),
+	}
 
 	if r.State == access.StateWaiting {
 		form = append(form, elem.Button(

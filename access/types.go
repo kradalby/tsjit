@@ -4,6 +4,8 @@ package access
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -159,6 +161,13 @@ func (o Offer) Check() error {
 	}
 }
 
+// Digest names what the offer opens.
+func (o Offer) Digest() string {
+	sum := sha256.Sum256([]byte(string(o.Attr) + " " + o.Opens))
+
+	return hex.EncodeToString(sum[:8])
+}
+
 // Choices are the times that an approver can pick.
 func (o Offer) Choices() []Duration {
 	var choices []Duration
@@ -211,7 +220,11 @@ type Decision interface{ decision() }
 
 type (
 	// Approve opens the access for a time.
-	Approve struct{ For Duration }
+	Approve struct {
+		For Duration
+		// Offer is the Digest of the offer that the person saw.
+		Offer string
+	}
 	// Deny refuses it.
 	Deny struct{}
 )

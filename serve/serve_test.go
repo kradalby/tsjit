@@ -284,7 +284,9 @@ func (m *model) approve(t *rapid.T) {
 	may := m.mayAnswer(person, a.level) && person != a.device && offered && button && (sameMind || changedMind)
 	healthy := !m.broken[http.MethodPost] && !m.broken[http.MethodGet] && !m.broken["forget"] && !m.broken["endless"]
 
-	status, body := m.post(person, "/r/"+string(a.id), url.Values{"for": {wait}})
+	status, body := m.post(person, "/r/"+string(a.id), url.Values{
+		"for": {wait}, "offer": {access.Offer{Attr: attrs[a.level], Opens: "Things"}.Digest()},
+	})
 
 	switch {
 	case !may:

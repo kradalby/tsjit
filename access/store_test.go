@@ -22,7 +22,7 @@ var (
 	ada    = Person{ID: 1, Name: "Ada", Node: "nPhone"}
 	grace  = Person{ID: 2, Name: "Grace", Node: "nTablet"}
 	deploy = Offer{Attr: "custom:jitDeploy", Opens: "Root on web", Max: Duration(2 * time.Hour)}
-	half   = Approve{For: Duration(30 * time.Minute)}
+	half   = Approve{For: Duration(30 * time.Minute), Offer: deploy.Digest()}
 )
 
 // policyFake is what the policy gives box now. The tests change it.
@@ -246,9 +246,10 @@ func TestDecideRefuses(t *testing.T) {
 		answer Decision
 		want   error
 	}{
-		"a time that is not on a button": {answer: Approve{For: Duration(time.Hour)}, want: ErrInvalid},
-		"more than the policy allows":    {answer: Approve{For: Duration(8 * time.Hour)}, want: ErrInvalid},
-		"no time":                        {answer: Approve{}, want: ErrInvalid},
+		"a time that is not on a button": {answer: Approve{For: Duration(time.Hour), Offer: deploy.Digest()}, want: ErrInvalid},
+		"more than the policy allows":    {answer: Approve{For: Duration(8 * time.Hour), Offer: deploy.Digest()}, want: ErrInvalid},
+		"no time":                        {answer: Approve{Offer: deploy.Digest()}, want: ErrInvalid},
+		"an offer that was not seen":     {answer: Approve{For: Duration(30 * time.Minute)}, want: ErrChanged},
 		"a right that is gone": {
 			change: func(f *fixture) { delete(f.policy, "deploy") },
 			answer: half, want: ErrNotAllowed,
@@ -259,7 +260,7 @@ func TestDecideRefuses(t *testing.T) {
 				o.Max = Duration(30 * time.Minute)
 				f.policy["deploy"] = o
 			},
-			answer: Approve{For: Duration(2 * time.Hour)}, want: ErrInvalid,
+			answer: Approve{For: Duration(2 * time.Hour), Offer: deploy.Digest()}, want: ErrInvalid,
 		},
 		"the asking device": {person: Person{ID: 1, Name: "Ada", Node: box.ID}, answer: half, want: ErrNotAllowed},
 	} {

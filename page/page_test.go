@@ -151,7 +151,7 @@ func (f *fixture) do(t testing.TB, r *http.Request, from string, headers ...stri
 }
 
 var (
-	halfHour = url.Values{"for": {"30m"}}
+	halfHour = url.Values{"for": {"30m"}, "offer": {access.Offer{Attr: "custom:jitDeploy", Opens: "Root on web & db"}.Digest()}}
 	deny     = url.Values{"answer": {"deny"}}
 )
 
@@ -415,7 +415,7 @@ func TestBadForms(t *testing.T) {
 		"other answer":   {"answer": {"approve"}},
 		"both":           {"answer": {"deny"}, "for": {"30m"}},
 		"bad time":       {"for": {"forever"}},
-		"no such button": {"for": {"8h"}},
+		"no such button": {"for": {"8h"}, "offer": halfHour["offer"]},
 	} {
 		require.Equal(t, http.StatusBadRequest, f.post(t, phone, path, form).Code, name)
 	}

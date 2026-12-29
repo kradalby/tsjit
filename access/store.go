@@ -25,6 +25,9 @@ var (
 	ErrTooMany = errors.New("too many calls waiting")
 	// ErrAnswered means that the request no longer takes an answer.
 	ErrAnswered = errors.New("already answered")
+	// ErrChanged means that the request opens something else than the person
+	// saw.
+	ErrChanged = errors.New("the offer has changed")
 )
 
 const (
@@ -438,6 +441,10 @@ func (s *Store) Decide(ctx context.Context, id RequestID, by Person, answer Deci
 			return r, err
 		}
 
+		if approve.Offer != offer.Digest() {
+			return s.reoffer(id, offer), ErrChanged
+		}
+
 		if !slices.Contains(offer.Choices(), approve.For) {
 			return r, fmt.Errorf("%w: %s for %s", ErrInvalid, approve.For, r.Level)
 		}
@@ -467,6 +474,20 @@ func (s *Store) Decide(ctx context.Context, id RequestID, by Person, answer Deci
 	s.change()
 
 	return e.view(), nil
+}
+
+// reoffer makes a request show what it opens now.
+func (s *Store) reoffer(id RequestID, offer Offer) Request {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	e := s.requests[id]
+	if e.Offer != offer {
+		e.Offer = offer
+		s.change()
+	}
+
+	return e.view()
 }
 
 // open sets the attribute and trusts it only after reading it back.

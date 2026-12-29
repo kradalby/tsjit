@@ -103,7 +103,9 @@ with subtest("ask, wait, approve"):
     # As an open page does: it hears of the answer without asking again.
     person.succeed(f"curl -sN --max-time 60 {page}{path}/events >/tmp/events 2>&1 &")
     person.wait_until_succeeds("grep 'asks for' /tmp/events", timeout=20)
-    expect(303, call(person, page + path, "-d", "for=30m"))
+    # The form says which offer the person saw.
+    offer = re.search('name="offer"[^>]*value="([^"]+)"', body)[1]
+    expect(303, call(person, page + path, "-d", "for=30m", "-d", f"offer={offer}"))
     person.wait_until_succeeds("grep 'Approved by alice' /tmp/events", timeout=20)
     agent.wait_until_succeeds("grep '\"state\":\"open\"' /tmp/answer", timeout=20)
 

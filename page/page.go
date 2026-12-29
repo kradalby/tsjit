@@ -259,7 +259,7 @@ func decision(r *http.Request) (access.Decision, error) {
 			return nil, err
 		}
 
-		return access.Approve{For: d}, nil
+		return access.Approve{For: d, Offer: r.PostForm.Get("offer")}, nil
 	default:
 		return nil, fmt.Errorf("%w: neither a time nor a denial", access.ErrInvalid)
 	}
@@ -302,6 +302,8 @@ func explain(err error) (int, string) {
 	switch {
 	case errors.Is(err, access.ErrAnswered):
 		return http.StatusConflict, "This request no longer takes an answer. Nothing changed."
+	case errors.Is(err, access.ErrChanged):
+		return http.StatusConflict, "The policy has changed what this opens. Nothing was opened. Read it again before you answer."
 	case errors.Is(err, access.ErrNotAllowed):
 		return http.StatusConflict, "The policy no longer allows this. Nothing changed."
 	case errors.Is(err, access.ErrInvalid):

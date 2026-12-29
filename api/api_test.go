@@ -152,7 +152,10 @@ func TestAskOverHTTP(t *testing.T) {
 	require.Equal(t, http.StatusOK, status)
 	require.Equal(t, "waiting", got["state"])
 
-	_, err := f.store.Decide(t.Context(), id, ada, access.Approve{For: access.Duration(30 * time.Minute)})
+	_, err := f.store.Decide(t.Context(), id, ada, access.Approve{
+		For:   access.Duration(30 * time.Minute),
+		Offer: access.Offer{Attr: "custom:jitDeploy", Opens: "Root on web"}.Digest(),
+	})
 	require.NoError(t, err)
 
 	status, got = f.do(t, box, http.MethodGet, "/v1/requests/"+string(id)+"?wait=12h", "")
