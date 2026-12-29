@@ -110,6 +110,7 @@ type entry struct {
 
 	// answered is closed when somebody answers.
 	answered chan struct{}
+	busy     bool
 }
 
 type metrics struct {
@@ -175,7 +176,7 @@ func (s *Store) change() {
 // view is the request as it stands now: time moves some states on by itself.
 func (e *entry) view() Request {
 	r := e.Request
-	if !time.Now().Before(r.Until) {
+	if !e.busy && !time.Now().Before(r.Until) {
 		switch r.State {
 		case StateWaiting:
 			r.State = StateExpired
@@ -196,7 +197,7 @@ func (s *Store) find(d tailcfg.StableNodeID, l Level) *entry {
 			continue
 		}
 
-		if r := e.view(); r.State == StateWaiting || r.State == StateDenied && time.Now().Before(r.Until) {
+		if r := e.view(); r.State == StateWaiting || r.State == StateDenied && (e.busy || time.Now().Before(r.Until)) {
 			return e
 		}
 	}
@@ -317,7 +318,7 @@ func (s *Store) add(
 	}
 
 	for id, old := range s.requests {
-		if time.Since(old.Until) > rememberFor {
+		if !old.busy && time.Since(old.Until) > rememberFor {
 			delete(s.requests, id)
 		}
 	}
@@ -423,17 +424,27 @@ func (s *Store) Decide(ctx context.Context, id RequestID, by Person, answer Deci
 	s.answering <- struct{}{}
 	defer func() { <-s.answering }()
 
-	r, err := s.Get(id)
-	if err != nil {
-		return Request{}, err
+	s.mu.Lock()
+	e := s.requests[id]
+	if e == nil {
+		s.mu.Unlock()
+		return Request{}, ErrUnknown
 	}
+	r := e.view()
+	// Keep the request live across its deadline until this answer settles.
+	approve, isApproval := answer.(Approve)
+	changedMind := r.State == StateDenied && isApproval && r.AnsweredBy.ID == by.ID && time.Now().Before(r.Until)
+	e.busy = r.State == StateWaiting || changedMind
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		e.busy = false
+		s.mu.Unlock()
+	}()
 
 	if by.Node == r.Device.ID {
 		return r, fmt.Errorf("%w: the device that asks cannot answer", ErrNotAllowed)
 	}
-
-	approve, isApproval := answer.(Approve)
-	changedMind := r.State == StateDenied && isApproval && r.AnsweredBy.ID == by.ID && time.Now().Before(r.Until)
 
 	if r.State != StateWaiting && !changedMind {
 		return r, ErrAnswered
@@ -478,8 +489,6 @@ func (s *Store) Decide(ctx context.Context, id RequestID, by Person, answer Deci
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-
-	e := s.requests[id]
 
 	if isApproval {
 		// Under another level's name, say, before the policy changed.

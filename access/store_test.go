@@ -710,3 +710,36 @@ func TestAskAgainFromAnotherAddress(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, moved, got.Device)
 }
+
+func TestAnswerAcrossExpiry(t *testing.T) {
+	for _, denied := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			f := newFixture(t)
+			r := f.ask(t)
+			var want error
+			if denied {
+				var err error
+				r, err = f.Decide(t.Context(), r.ID, ada, Deny{})
+				require.NoError(t, err)
+				want = ErrDenied
+			}
+			time.Sleep(time.Until(r.Until) - time.Second) //nolint:forbidigo // the bubble's clock
+			f.api.Lose(http.MethodPost, true)
+			done := make(chan error, 1)
+			go func() { _, err := f.Decide(t.Context(), r.ID, ada, half); done <- err }()
+			synctest.Wait()
+			time.Sleep(time.Second) //nolint:forbidigo // the bubble's clock
+			got, err := f.Wait(t.Context(), box, r.ID, 0)
+			require.NoError(t, err)
+			require.Equal(t, r, got)
+			if !denied {
+				require.Equal(t, []Request{r}, f.Waiting())
+			}
+			again, err := f.Ask(t.Context(), box, "deploy", "again")
+			require.ErrorIs(t, err, want)
+			require.Equal(t, r, again)
+			require.Error(t, <-done)
+			require.NotEqual(t, r.ID, f.ask(t).ID)
+		})
+	}
+}
