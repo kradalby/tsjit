@@ -403,8 +403,13 @@ func drawDevice(t *rapid.T, m *model) int {
 }
 
 // drawPerson is mostly one of the devices that can answer.
-func drawPerson(t *rapid.T) int {
-	return rapid.SampledFrom([]int{4, 3, 2, 4, 3, 2, 4, 3, 1, 0}).Draw(t, "person")
+func drawPerson(t *rapid.T, m *model) int {
+	person := rapid.SampledFrom([]int{4, 3, 2, 4, 3, 2, 4, 3, 1, 0}).Draw(t, "person")
+	if len(m.rights) > 5 && rapid.Bool().Draw(t, "a new device") {
+		return rapid.IntRange(5, len(m.rights)-1).Draw(t, "new device")
+	}
+
+	return person
 }
 
 // drawAnswerer is mostly somebody who may answer for a level.
@@ -418,7 +423,7 @@ func drawAnswerer(t *rapid.T, m *model, l access.Level) int {
 	}
 
 	if len(able) == 0 || rapid.IntRange(0, 3).Draw(t, "anybody") == 0 {
-		return drawPerson(t)
+		return drawPerson(t, m)
 	}
 
 	return rapid.SampledFrom(able).Draw(t, "able person")
@@ -508,6 +513,10 @@ func (m *model) grant(t *rapid.T, device int) {
 }
 
 func (m *model) set(device int, r rights, values []tailcfg.RawMessage) {
+	if m.tailnet.Peers[device].Addr == "" {
+		r = rights{}
+	}
+
 	m.rights[device], m.stale = r, true
 	m.tailnet.Update(func(n *tailscaletest.Tailnet) {
 		n.Peers[device].Caps = tailcfg.PeerCapMap{policy.Cap: values}
@@ -797,7 +806,7 @@ func (m *model) logged(t *rapid.T, message, more string, device int, l access.Le
 }
 
 func (m *model) deny(t *rapid.T) {
-	a, person := drawAsked(t, m), drawPerson(t)
+	a, person := drawAsked(t, m), drawPerson(t, m)
 	may := m.mayAnswer(person, a.level) && person != a.device && a.now() == access.StateWaiting
 
 	status, body := m.post(person, "/r/"+string(a.id), url.Values{"answer": {"deny"}})
@@ -830,7 +839,8 @@ func (m *model) close(t *rapid.T) {
 	}
 
 	may := m.mayAnswer(person, level) && len(targets) > 0
-	works := !m.cannot(http.MethodDelete)
+	// Tailscale answers 404 for a device that has left, and tsjit says that.
+	works := !m.cannot(http.MethodDelete) && m.tailnet.Peers[device].Addr != ""
 	_, offered := m.rights[device].request[level]
 
 	status, body := m.post(person, "/close", url.Values{
@@ -893,7 +903,7 @@ func (m *model) places() []place {
 
 // index checks the whole list: what waits for a person, and what they may close.
 func (m *model) index(t *rapid.T) {
-	person := drawPerson(t)
+	person := drawPerson(t, m)
 	// Before the page loads: without an answer from Tailscale that takes long.
 	closable := slices.ContainsFunc(m.places(), func(p place) bool {
 		level, ok := m.levelOf(p)
@@ -1054,7 +1064,7 @@ func (m *model) watch(t *rapid.T) {
 		t.Skip("enough, or it takes too long")
 	}
 
-	w := &watch{person: drawPerson(t), path: "/", sink: &sink{header: http.Header{}}}
+	w := &watch{person: drawPerson(t, m), path: "/", sink: &sink{header: http.Header{}}}
 	if len(m.asked) > 0 && rapid.Bool().Draw(t, "one request") {
 		w.asked = drawAsked(t, m)
 		w.path += "r/" + string(w.asked.id)
@@ -1418,13 +1428,14 @@ func TestNothingOpensWithoutARight(t *testing.T) {
 				"approve":      m.approve,
 				"approve too":  m.approve,
 				"approve also": m.approve,
-				"open":         func(t *rapid.T) { m.open(t, drawPerson(t), drawAsked(t, m)) },
+				"open":         func(t *rapid.T) { m.open(t, drawPerson(t, m), drawAsked(t, m)) },
 				"deny":         m.deny,
 				"close":        m.close,
 				"remove":       m.remove,
 				"by hand":      m.setByHand,
 				"crash":        m.crash,
 				"move":         m.move,
+				"leaves":       m.leaves,
 				"index":        m.index,
 				"look":         m.look,
 				"levels":       m.levelsNow,
@@ -1588,15 +1599,11 @@ func (m *model) crash(t *rapid.T) {
 	m.reached[fmt.Sprintf("crashed after %v late=%t on=%t", l.calls, l.onWay != nil, on)]++
 	m.start(t)
 	m.took(p)
-
-	for _, p := range others {
-		if _, on := m.isOn(p); !on {
-			delete(m.approved, p)
-		}
-	}
+	m.gone(others)
 
 	if l.onWay != nil {
 		m.arrive(t, p, l.onWay, chosen)
+		m.gone(others)
 	}
 }
 
@@ -1615,6 +1622,16 @@ func (m *model) arrive(t *rapid.T, p place, call *http.Request, chosen func(tail
 	}
 
 	m.took(p)
+}
+
+// gone forgets the places that are off, after a crash that may close them.
+func (m *model) gone(places []place) {
+	for _, p := range places {
+		if _, on := m.isOn(p); !on {
+			delete(m.approved, p)
+			delete(m.suspect, p)
+		}
+	}
 }
 
 // took makes what Tailscale has the truth, after a crash.
@@ -1647,7 +1664,9 @@ func (m *model) move(t *rapid.T) {
 	device, other := drawDevice(t, m), drawDevice(t, m)
 
 	m.tailnet.Update(func(n *tailscaletest.Tailnet) {
-		if a, b := &n.Peers[device], &n.Peers[other]; device != other {
+		if a, b := &n.Peers[device], &n.Peers[other]; a.Addr == "" || b.Addr == "" {
+			return
+		} else if device != other {
 			a.Addr, b.Addr = b.Addr, a.Addr
 		} else {
 			m.moves++
@@ -1658,6 +1677,36 @@ func (m *model) move(t *rapid.T) {
 	// The browser has to connect again.
 	m.leave()
 	m.reached["moved"]++
+}
+
+// leaves takes a device out of the tailnet. It comes back as a new one with the
+// same name and address.
+func (m *model) leaves(t *rapid.T) {
+	device := drawDevice(t, m)
+	if m.tailnet.Peers[device].Addr == "" || len(m.rights) > 9 {
+		t.Skip("it has left, or enough did")
+	}
+
+	again := m.tailnet.Peers[device]
+	m.moves++
+	again.ID = tailcfg.StableNodeID(fmt.Sprintf("%s%d", again.ID, m.moves))
+
+	m.leave()
+	m.set(device, rights{}, nil)
+	m.tail.Leave(m.tailnet.Peers[device].ID)
+	m.tailnet.Update(func(n *tailscaletest.Tailnet) {
+		n.Peers[device].Addr = ""
+		n.Peers = append(n.Peers, again)
+	})
+	m.rights = append(m.rights, rights{})
+
+	for _, attr := range attrs {
+		delete(m.approved, place{device, attr})
+		delete(m.suspect, place{device, attr})
+	}
+
+	m.grant(t, len(m.rights)-1)
+	m.reached["left"]++
 }
 
 type delaysKey struct{}

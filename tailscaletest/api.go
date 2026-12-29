@@ -33,6 +33,7 @@ type API struct {
 	forget  bool
 	endless bool
 	linger  time.Duration
+	gone    map[tailcfg.StableNodeID]bool
 }
 
 // Refuse makes every call with method fail with 403 and message. An empty
@@ -83,6 +84,19 @@ func (a *API) Linger(d time.Duration) {
 	defer a.mu.Unlock()
 
 	a.linger = d
+}
+
+// Leave takes a device out of the tailnet, with its attributes.
+func (a *API) Leave(device tailcfg.StableNodeID) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	if a.gone == nil {
+		a.gone = map[tailcfg.StableNodeID]bool{}
+	}
+
+	a.gone[device] = true
+	delete(a.devices, device)
 }
 
 // Attribute returns what is set on a device now, if it has not ended.
@@ -179,6 +193,10 @@ func (a *API) attributes(w http.ResponseWriter, r *http.Request) {
 	}
 
 	switch {
+	case a.gone[device]:
+		write(w, http.StatusNotFound, map[string]string{"message": "not found"})
+
+		return
 	case r.Method == http.MethodGet && key == "":
 	case r.Method == http.MethodDelete && strings.HasPrefix(key, "custom:"):
 		delete(a.devices[device], key)
