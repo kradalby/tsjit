@@ -84,7 +84,8 @@ with subtest("each port is for its own callers"):
 
 with subtest("the agent sees what the policy offers"):
     levels = json.loads(expect(200, call(agent, f"{api}/v1/levels")))["levels"]
-    if levels != [{"name": "deploy", "opens": "Root on web", "max": "2h"}]:
+    want = {"name": "deploy", "opens": "Root on web", "max": "2h", "open": False}
+    if levels != [want]:
         raise Exception(f"levels: {levels}")
 
 with subtest("ask, wait, approve"):

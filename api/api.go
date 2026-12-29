@@ -59,7 +59,8 @@ type (
 		Name  access.Level    `json:"name"`
 		Opens string          `doc:"What it opens"                     json:"opens"`
 		Max   access.Duration `doc:"The longest time it can stay open" json:"max"`
-		Until time.Time       `doc:"Set while it is open"              json:"until,omitzero"`
+		Open  bool            `doc:"Whether it is open now"             json:"open"`
+		Until time.Time       `doc:"The end, if it is open and has one" json:"until,omitzero"`
 	}
 
 	// Levels is the answer of list_levels.
@@ -99,7 +100,7 @@ type (
 		Level   access.Level     `json:"level"`
 		State   access.State     `enum:"waiting,open,denied,expired,ended"         json:"state"`
 		Link    Link             `doc:"Where the user can answer"                  json:"link,omitzero"`
-		Until   time.Time        `doc:"The end of this state, or when it was over" json:"until"`
+		Until   time.Time        `doc:"The end of this state, or when it was over" json:"until,omitzero"`
 		Message string           `doc:"What to do now"                             json:"message"`
 	}
 
@@ -251,7 +252,8 @@ func (s *server) levels(ctx context.Context, _ *struct{}) (*Levels, error) {
 
 	for _, name := range slices.Sorted(maps.Keys(c.Request)) {
 		o := c.Request[name]
-		out.Body.Levels = append(out.Body.Levels, Level{Name: name, Opens: o.Opens, Max: o.Max, Until: open[o.Attr]})
+		until, isOpen := open[o.Attr]
+		out.Body.Levels = append(out.Body.Levels, Level{Name: name, Opens: o.Opens, Max: o.Max, Open: isOpen, Until: until})
 	}
 
 	return out, nil
@@ -326,7 +328,12 @@ func message(r access.Request, link Link) string {
 		return "Show this link to the user as the last thing you write: " + string(link) +
 			". Then wait in the background, or end your turn."
 	case access.StateOpen:
-		return "Approved: " + string(r.Level) + " is open on this device until " + until +
+		end := " until " + until
+		if r.Until.IsZero() {
+			end = ""
+		}
+
+		return "Approved: " + string(r.Level) + " is open on this device" + end +
 			". Try again. If it is refused, wait 10 seconds and try once more."
 	case access.StateDenied:
 		return "Denied. Do not ask again before " + until + ", and do not look for another way. Tell the user."

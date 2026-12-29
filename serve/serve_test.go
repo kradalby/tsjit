@@ -649,10 +649,11 @@ func (m *model) levelsNow(t *rapid.T) {
 
 	for _, l := range got.Levels {
 		o := r.request[l.Name]
-		attr, _ := m.isOn(place{device, o.Attr})
+		attr, on := m.isOn(place{device, o.Attr})
 
 		require.Equal(t, o.Opens, l.Opens)
 		require.Equal(t, o.Max, l.Max)
+		require.Equal(t, on, l.Open)
 		require.True(t, attr.Expiry.Equal(l.Until), "%s %s", attr.Expiry, l.Until)
 	}
 }

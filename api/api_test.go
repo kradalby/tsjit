@@ -177,6 +177,22 @@ func TestAskOverHTTP(t *testing.T) {
 	require.NotContains(t, levels[1], "attr")
 }
 
+// Somebody can set an attribute without an end in the admin console.
+func TestAccessWithoutAnEnd(t *testing.T) {
+	f := newFixture(t)
+	f.api.Set("nBox", "custom:jitDeploy", tailscaletest.Attribute{Value: true})
+
+	_, got := f.do(t, box, http.MethodGet, "/v1/levels", "")
+	levels := got["levels"].([]any)
+	require.Equal(t, map[string]any{"name": "deploy", "opens": "Root on web", "max": "2h", "open": true}, levels[0])
+	require.Equal(t, map[string]any{"name": "elevated", "opens": "Orders", "max": "8h", "open": false}, levels[1])
+
+	_, got = f.do(t, box, http.MethodPost, "/v1/requests", ask)
+	require.Equal(t, "open", got["state"])
+	require.NotContains(t, got, "until")
+	require.Contains(t, got["message"], "deploy is open on this device. Try again")
+}
+
 func TestAskOverMCP(t *testing.T) {
 	f := newFixture(t)
 
