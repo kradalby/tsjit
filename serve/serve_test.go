@@ -223,6 +223,8 @@ type model struct {
 	// outside counts what happened to Tailscale without tsjit, last at then.
 	outside int
 	then    time.Time
+	// held is until when a read that began before a repair may hang.
+	held time.Time
 
 	// line is how the running tsjit reaches Tailscale.
 	line *line
@@ -1449,6 +1451,7 @@ func (m *model) breakTailscale(t *rapid.T) {
 		http.MethodPost, http.MethodGet, http.MethodDelete, "forget", "endless",
 		"lose POST", "lose GET", "lose DELETE",
 	}).Draw(t, "what")
+	m.release()
 	m.broken[what] = !m.broken[what]
 	m.elsewhere()
 
@@ -1489,7 +1492,16 @@ func (m *model) isUnknown() bool {
 	return slices.ContainsFunc(m.tailnet.Peers, func(p tailscaletest.Peer) bool { return p.Addr != "" && p.Err != nil })
 }
 
+// release notes that reads may work from now on.
+func (m *model) release() {
+	if m.broken["lose GET"] {
+		m.held = time.Now().Add(hold)
+	}
+}
+
 func (m *model) repairTailscale(*rapid.T) {
+	m.release()
+
 	for _, method := range []string{http.MethodPost, http.MethodGet, http.MethodDelete} {
 		m.tail.Refuse(method, "")
 		m.tail.Lose(method, false)
@@ -1566,7 +1578,7 @@ func (m *model) check(t *rapid.T) {
 	// While reads are lost, to load a page takes long enough to change it.
 	if !m.stale && !m.broken["lose GET"] {
 		for _, w := range m.watches {
-			if m.knows(w) {
+			if m.knows(w) && (!w.open || !time.Now().Before(m.held)) {
 				m.reached["live"]++
 
 				_, now := m.load(t, w)
