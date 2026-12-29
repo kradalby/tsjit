@@ -1594,6 +1594,10 @@ func (m *model) crash(t *rapid.T) {
 
 	was, wasOn := m.isOn(p)
 	start := time.Now()
+	// The steps are of the answer, not of a list that asks Tailscale too.
+	m.leave()
+	synctest.Wait()
+
 	l := m.line
 	l.left, l.late, l.crashes = rapid.IntRange(0, 7).Draw(t, "crashes after"), rapid.Bool().Draw(t, "late"), true
 
