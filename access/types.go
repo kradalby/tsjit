@@ -90,7 +90,9 @@ func (r *Reason) UnmarshalText(text []byte) error {
 	}
 
 	clean := strings.Join(strings.Fields(strings.Map(func(c rune) rune {
-		if unicode.In(c, unicode.C) {
+		// Fillers count as letters, variation selectors as marks, and an empty
+		// Braille cell as a symbol. All of them can hide.
+		if c == '\u2800' || unicode.In(c, unicode.C, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector) {
 			return ' '
 		}
 
