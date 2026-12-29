@@ -1647,6 +1647,10 @@ func (m *model) took(p place) {
 // setByHand sets an attribute in the admin console, also without an end.
 func (m *model) setByHand(t *rapid.T) {
 	p, _ := drawOpen(t, m)
+	if m.tailnet.Peers[p.device].Addr == "" {
+		t.Skip("it has left")
+	}
+
 	attr := tailscaletest.Attribute{Value: true}
 
 	if rapid.Bool().Draw(t, "with an end") {
