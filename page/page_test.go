@@ -331,6 +331,7 @@ func TestApproveOnAPlanWithoutAttributes(t *testing.T) {
 func TestApproveThatCannotBeUndone(t *testing.T) {
 	f := newFixture(t)
 	path := f.ask(t, "Deploy the page")
+	f.api.Endless(true)
 	f.api.Refuse(http.MethodGet, "down")
 	f.api.Refuse(http.MethodDelete, "down")
 
@@ -338,6 +339,32 @@ func TestApproveThatCannotBeUndone(t *testing.T) {
 	require.Equal(t, http.StatusBadGateway, w.Code)
 	require.Contains(t, w.Body.String(), "may be open")
 	require.NotContains(t, w.Body.String(), "Nothing was opened")
+
+	// It has no end and no offer, but a way to close it.
+	f.api.Refuse(http.MethodGet, "")
+	f.api.Refuse(http.MethodDelete, "")
+	f.tailnet.Update(func(n *tailscaletest.Tailnet) { n.Peers[0].Caps = nil })
+	require.NotContains(t, f.get(t, phone, path).Body.String(), "Approved by")
+
+	list := f.get(t, tablet, "/").Body.String()
+	require.Contains(t, list, "without an end")
+	require.NotContains(t, f.get(t, juniors, "/").Body.String(), "Close now")
+	require.Equal(t, http.StatusSeeOther, f.tap(t, tablet, "/close", list, url.Values{}).Code)
+	require.False(t, f.isSet())
+}
+
+// Tailscale may do what nobody heard of, also after the undo.
+func TestApproveThatArrivesLate(t *testing.T) {
+	f := newFixture(t)
+	path := f.ask(t, "Deploy the page")
+	f.api.Refuse(http.MethodPost, "down")
+	require.Contains(t, f.post(t, phone, path, halfHour).Body.String(), "Nothing was opened")
+
+	f.tailnet.Update(func(n *tailscaletest.Tailnet) { n.Peers[0].Caps = nil })
+	require.NotContains(t, f.get(t, phone, "/").Body.String(), "Close now")
+
+	f.api.Set("nBox", "custom:jitDeploy", tailscaletest.Attribute{Value: true, Expiry: time.Now().Add(time.Hour)})
+	require.Contains(t, f.get(t, phone, "/").Body.String(), "Close now")
 }
 
 func TestWhoMayNot(t *testing.T) {

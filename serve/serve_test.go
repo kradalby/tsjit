@@ -63,6 +63,13 @@ type place struct {
 	attr   access.Attribute
 }
 
+// tried is the level that a person approved last for a place, and until when
+// that matters. An approval that failed matters without an end.
+type tried struct {
+	level access.Level
+	until time.Time
+}
+
 type asked struct {
 	device int
 	level  access.Level
@@ -177,6 +184,8 @@ type model struct {
 	asked  []*asked
 	// approved holds the end of what a person opened.
 	approved map[place]time.Time
+	// tried is what an answer opened or may have opened.
+	tried map[place]tried
 	// suspect is what the page called maybe open.
 	suspect map[place]bool
 	broken  map[string]bool
@@ -253,7 +262,7 @@ func (m *model) start(t require.TestingT) {
 	m.h, err = NewHandlers(store, reader, "https://"+host, "https://"+host+":8443", log)
 	require.NoError(t, err)
 
-	m.asked, m.watches, m.waiters, m.tabs = nil, nil, nil, map[tab]access.Offer{}
+	m.asked, m.watches, m.waiters, m.tabs, m.tried = nil, nil, nil, map[tab]access.Offer{}, map[place]tried{}
 }
 
 func (m *model) request(ctx context.Context, from int, method, path, contentType, body string) *http.Request {
@@ -391,8 +400,8 @@ func (m *model) levelOf(p place) (access.Level, bool) {
 		}
 	}
 
-	if a := m.opener(p); a != nil {
-		return a.level, true
+	if last, ok := m.tried[p]; ok && (last.until.IsZero() || time.Now().Before(last.until)) {
+		return last.level, true
 	}
 
 	return "", false
@@ -764,7 +773,7 @@ func (m *model) approve(t *rapid.T) { //nolint:gocyclo // one case per rule
 		require.Equal(t, string(comment), attr.Comment)
 		m.endOpen(p)
 		a.state, a.by, a.until, a.offer = access.StateOpen, user, attr.Expiry, offer
-		m.approved[p] = attr.Expiry
+		m.approved[p], m.tried[p] = attr.Expiry, tried{a.level, attr.Expiry}
 		delete(m.suspect, p)
 		m.logged(t, "access answered", "answer=approve", a.device, a.level, person)
 
@@ -773,12 +782,14 @@ func (m *model) approve(t *rapid.T) { //nolint:gocyclo // one case per rule
 
 	require.Equal(t, http.StatusBadGateway, status, body)
 	delete(m.approved, p)
+	m.tried[p] = tried{level: a.level}
 
 	if strings.Contains(body, "Nothing was opened") {
 		m.reached["failed closed"]++
 
 		_, on := m.isOn(p)
 		require.False(t, on, "the page says that nothing was opened")
+		m.endOpen(p)
 		delete(m.suspect, p)
 
 		return
@@ -863,6 +874,7 @@ func (m *model) close(t *rapid.T) {
 
 	if works {
 		m.endOpen(p)
+		delete(m.tried, p)
 		m.logged(t, "access closed", "", p.device, level, person)
 	}
 }

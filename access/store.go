@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -104,8 +105,17 @@ type Store struct {
 
 	mu       sync.Mutex
 	requests map[RequestID]*entry
-	waits    map[tailcfg.StableNodeID]int
-	changed  chan struct{}
+	// tried is the last approval for each attribute, also if it failed: then
+	// Until is zero, because Tailscale may have it on all the same.
+	tried   map[place]Request
+	waits   map[tailcfg.StableNodeID]int
+	changed chan struct{}
+}
+
+// place is where an attribute can be on.
+type place struct {
+	device tailcfg.StableNodeID
+	attr   Attribute
 }
 
 type entry struct {
@@ -136,6 +146,7 @@ func New(cfg Config) (*Store, error) {
 		cfg:       cfg,
 		answering: make(chan struct{}, 1),
 		requests:  map[RequestID]*entry{},
+		tried:     map[place]Request{},
 		waits:     map[tailcfg.StableNodeID]int{},
 		changed:   make(chan struct{}),
 		metrics: metrics{
@@ -352,21 +363,14 @@ func (s *Store) Get(id RequestID) (Request, error) {
 }
 
 // Waiting returns the requests that nobody answered yet, oldest first.
-func (s *Store) Waiting() []Request { return s.in(StateWaiting) }
-
-// Opened returns what this Store opened and did not close, by its end. Only
-// Tailscale knows if it is still open.
-func (s *Store) Opened() []Request { return s.in(StateOpen) }
-
-// in returns the requests in a state, by its end.
-func (s *Store) in(state State) []Request {
+func (s *Store) Waiting() []Request {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	var requests []Request
 
 	for _, e := range s.requests {
-		if r := e.view(); r.State == state {
+		if r := e.view(); r.State == StateWaiting {
 			requests = append(requests, r)
 		}
 	}
@@ -374,6 +378,19 @@ func (s *Store) in(state State) []Request {
 	slices.SortFunc(requests, func(a, b Request) int { return a.Until.Compare(b.Until) })
 
 	return requests
+}
+
+// Tried returns what this Store opened, or failed to open, and did not close.
+// Only Tailscale knows if it is open.
+func (s *Store) Tried() []Request {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	maps.DeleteFunc(s.tried, func(_ place, r Request) bool {
+		return !r.Until.IsZero() && !time.Now().Before(r.Until)
+	})
+
+	return slices.Collect(maps.Values(s.tried))
 }
 
 // Wait returns the device's request when somebody answers it, or as it stands
@@ -521,6 +538,10 @@ func (s *Store) Decide(ctx context.Context, id RequestID, by Person, answer Deci
 
 	e.State, e.Until, e.AnsweredBy, e.Offer = state, until, by, r.Offer
 
+	if isApproval {
+		s.tried[place{e.Device.ID, e.Offer.Attr}] = e.Request
+	}
+
 	return e.view(), nil
 }
 
@@ -558,6 +579,17 @@ func (s *Store) open(ctx context.Context, r Request, until time.Time, by Person)
 	s.metrics.tailscaleErrors.Inc()
 	s.cfg.Log.ErrorContext(ctx, "opening access", "request", r.ID,
 		"device", r.Device.Name, "level", r.Level, "may_be_open", failed.MayBeOpen, "err", err)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	r.Until = time.Time{}
+	s.tried[place{r.Device.ID, r.Offer.Attr}] = r
+
+	if !failed.MayBeOpen {
+		// Also if an earlier approval opened it.
+		s.end(r.Device.ID, r.Offer.Attr)
+	}
 
 	return failed
 }
@@ -659,6 +691,7 @@ func (s *Store) Close(ctx context.Context, d Device, l Level, a Attribute, by Pe
 	defer s.mu.Unlock()
 
 	s.end(d.ID, a)
+	delete(s.tried, place{d.ID, a})
 
 	return nil
 }

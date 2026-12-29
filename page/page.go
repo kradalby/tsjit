@@ -182,7 +182,7 @@ func (s *server) closable(ctx context.Context, c policy.Caller) ([]openAccess, e
 		}
 	}
 
-	for _, r := range s.Store.Opened() {
+	for _, r := range s.Store.Tried() {
 		if !offered[key{r.Device.ID, r.Offer.Attr}] && c.MayApprove(r.Level) {
 			closable = append(closable, openAccess{Device: r.Device, Level: r.Level, Offer: r.Offer})
 		}
@@ -338,7 +338,7 @@ func explain(err error) (int, string) {
 	if failed, ok := errors.AsType[*access.OpenError](err); ok {
 		if failed.MayBeOpen {
 			return http.StatusBadGateway, "Something went wrong, and the access may be open. " +
-				"Look at the device in the Tailscale admin console and remove the attribute there. The error: " + failed.Err.Error()
+				"If the list of what is open has it, close it there. If not, look at the device in the Tailscale admin console. The error: " + failed.Err.Error()
 		}
 
 		return http.StatusBadGateway, "Nothing was opened. Tailscale said: " + failed.Err.Error()

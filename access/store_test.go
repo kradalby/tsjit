@@ -673,9 +673,34 @@ func TestApproveTakesTheAttributeOver(t *testing.T) {
 	_, err = f.Decide(t.Context(), first.ID, ada, half)
 	require.NoError(t, err)
 
-	opened := f.Opened()
+	opened := f.Tried()
 	require.Len(t, opened, 1)
 	require.Equal(t, first.ID, opened[0].ID)
+}
+
+// An undo removes the attribute, whoever opened it.
+func TestUndoEndsWhatWasOpenBefore(t *testing.T) {
+	f := newFixture(t)
+	first := f.ask(t)
+
+	delete(f.policy, "deploy")
+	f.policy["critical"] = deploy
+
+	second, err := f.Ask(t.Context(), box, "critical", "Reboot")
+	require.NoError(t, err)
+	_, err = f.Decide(t.Context(), second.ID, ada, half)
+	require.NoError(t, err)
+
+	f.policy["deploy"] = deploy
+	f.api.Endless(true)
+
+	_, err = f.Decide(t.Context(), first.ID, ada, half)
+	require.Error(t, err)
+	require.False(t, f.isSet())
+
+	got, err := f.Get(second.ID)
+	require.NoError(t, err)
+	require.Equal(t, StateEnded, got.State)
 }
 
 // Someone removed the attribute in the admin console.
