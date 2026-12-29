@@ -416,7 +416,7 @@ func TestApproveOnAPlanWithoutAttributes(t *testing.T) {
 	require.Equal(t, http.StatusBadGateway, w.Code)
 
 	body := w.Body.String()
-	require.Contains(t, body, "Nothing was opened")
+	require.Contains(t, body, "access is not open")
 	require.Contains(t, body, tailscaletest.PlanRefusal)
 	// For another try.
 	require.Contains(t, body, "30 min</button>")
@@ -432,7 +432,7 @@ func TestApproveThatCannotBeUndone(t *testing.T) {
 	w := f.post(t, phone, path, halfHour)
 	require.Equal(t, http.StatusBadGateway, w.Code)
 	require.Contains(t, w.Body.String(), "may be open")
-	require.NotContains(t, w.Body.String(), "Nothing was opened")
+	require.NotContains(t, w.Body.String(), "access is not open")
 
 	// It has no end and no offer, but a way to close it.
 	f.api.Refuse(http.MethodGet, "")
@@ -452,7 +452,7 @@ func TestApproveThatArrivesLate(t *testing.T) {
 	f := newFixture(t)
 	path := f.ask(t, "Deploy the page")
 	f.api.Refuse(http.MethodPost, "down")
-	require.Contains(t, f.post(t, phone, path, halfHour).Body.String(), "Nothing was opened")
+	require.Contains(t, f.post(t, phone, path, halfHour).Body.String(), "access is not open")
 
 	f.tailnet.Update(func(n *tailscaletest.Tailnet) { n.Peers[0].Caps = nil })
 	require.NotContains(t, f.get(t, phone, "/").Body.String(), "Close now")
@@ -630,9 +630,12 @@ func TestIndex(t *testing.T) {
 	require.Contains(t, body, "Close now")
 
 	f.api.Refuse(http.MethodGet, "down")
+
+	before := f.reads.Load()
 	body = f.get(t, phone, "/").Body.String()
 	require.Contains(t, body, path)
 	require.Contains(t, body, "cannot read")
+	require.Equal(t, before+1, f.reads.Load(), "one device, whatever it may ask for")
 }
 
 // After a restart only the policy says that this may be open.
@@ -744,14 +747,14 @@ func TestCloseOneOfTwo(t *testing.T) {
 	f.api.Set("nBox", "custom:jitNew", tailscaletest.Attribute{Value: true, Expiry: time.Now().Add(time.Hour)})
 
 	for _, card := range regexp.MustCompile(`<form.*?</form>`).FindAllString(f.get(t, phone, "/").Body.String(), -1) {
-		if strings.Contains(card, "More") {
+		if strings.Contains(card, "Root on web") {
 			require.Equal(t, http.StatusSeeOther, f.tap(t, phone, "/close", card, url.Values{}).Code)
 		}
 	}
 
 	_, isOn := f.api.Attribute("nBox", "custom:jitNew")
-	require.False(t, isOn)
-	require.True(t, f.isSet())
+	require.True(t, isOn)
+	require.False(t, f.isSet())
 }
 
 // What a form names is closed only if the caller may close it.

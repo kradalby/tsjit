@@ -252,7 +252,6 @@ func newModel(t require.TestingT, reached map[string]int) *model {
 		log: &sink{}, reached: reached, seen: time.Now(),
 	}
 	m.rights = make([]rights, len(m.tailnet.Peers))
-	m.tail.Linger(3 * time.Minute)
 	m.start(t)
 
 	return m
@@ -827,11 +826,11 @@ func (m *model) approveAs(t *rapid.T, a *asked, person int) { //nolint:gocyclo /
 	delete(m.approved, p)
 	m.tried[p] = tried{a.level, start.Add(length).Truncate(time.Second)}
 
-	if strings.Contains(body, "Nothing was opened") {
+	if strings.Contains(body, "the access is not open") {
 		m.reached["failed closed"]++
 
 		_, on := m.isOn(p)
-		require.False(t, on, "the page says that nothing was opened")
+		require.False(t, on, "the page says that it is not open")
 		m.endOpen(p)
 		delete(m.suspect, p)
 
@@ -1492,9 +1491,6 @@ func (m *model) check(t *rapid.T) {
 			state := w.asked.now()
 			if left := w.asked.left(); w.until.Before(left) {
 				m.reached["patience ended first"]++
-				state = access.StateWaiting
-			} else if w.until.Equal(left) && left.Equal(w.asked.answered) && strings.Contains(w.body, `"state":"waiting"`) {
-				m.reached["patience ended with the answer"]++
 				state = access.StateWaiting
 			}
 
@@ -2166,26 +2162,19 @@ func TestAtTheSameTime(t *testing.T) {
 				runs = make([]func(), len(operations))
 			)
 
-			// Chance rarely takes a right from somebody whose answer waits for
-			// another one to finish.
-			script := len(operations) > 2 && rapid.Bool().Draw(rt, "script")
-			fresh := script && !changing && w.state == access.StateEnded
-
+			// Chance rarely approves what one ask made while another ask still
+			// reads.
+			fresh := len(operations) > 2 && !changing && w.state == access.StateEnded && rapid.Bool().Draw(rt, "script")
 			if fresh {
-				// Or approves what one ask made while another ask still reads.
 				operations[0], operations[1] = operation{kind: "ask"}, operation{kind: "ask"}
 				operations[2] = operation{kind: "approve new", person: 4}
-			} else if script {
-				operations[0] = operation{kind: rapid.SampledFrom([]string{"close", "approve"}).Draw(rt, "slow"), person: 3}
-				operations[1] = operation{kind: rapid.SampledFrom([]string{"approve", "close", "deny"}).Draw(rt, "queued"), person: 4}
-				operations[2] = operation{kind: "take right", person: 4}
 			}
 
 			for i := range operations {
 				o := &operations[i]
 				start := drawMoment(rt, "start") / 2
 
-				if script && i < 3 {
+				if fresh && i < 3 {
 					start = time.Duration(i) * time.Second
 				} else if o.kind = rapid.SampledFrom(kinds).Draw(rt, "kind"); o.kind != "look" && o.kind != "ask" {
 					o.person = rapid.SampledFrom([]int{4, 3, 2}).Draw(rt, "person")

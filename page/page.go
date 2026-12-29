@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -224,9 +225,8 @@ func (s *server) open(ctx context.Context, c policy.Caller, last *reading) ([]ac
 	var open []access.Access
 
 	for _, o := range closable {
-		// Without an answer, the next look asks again.
-		on := last.on[o.Device.ID]
-		if on == nil {
+		on, ok := last.on[o.Device.ID]
+		if !ok {
 			err := ctx.Err()
 			if err == nil {
 				on, err = s.Store.Open(ctx, o.Device)
@@ -249,6 +249,9 @@ func (s *server) open(ctx context.Context, c policy.Caller, last *reading) ([]ac
 		return cmp.Or(strings.Compare(a.Device.Name, b.Device.Name), cmp.Compare(a.Level, b.Level),
 			cmp.Compare(a.Device.ID, b.Device.ID), cmp.Compare(a.Offer.Attr, b.Offer.Attr))
 	})
+
+	// Without an answer, the next look asks again.
+	maps.DeleteFunc(last.on, func(_ tailcfg.StableNodeID, on map[access.Attribute]time.Time) bool { return on == nil })
 
 	if failed != nil && !errors.Is(ctx.Err(), context.Canceled) {
 		s.Log.ErrorContext(ctx, "page: listing open access", "err", failed)
@@ -359,7 +362,7 @@ func explain(err error) (int, string) {
 				"If the list of what is open has it, close it there. If not, look at the device in the Tailscale admin console. The error: " + failed.Err.Error()
 		}
 
-		return http.StatusBadGateway, "Nothing was opened. Tailscale said: " + failed.Err.Error()
+		return http.StatusBadGateway, "This failed, and the access is not open. Tailscale said: " + failed.Err.Error()
 	}
 
 	switch {
