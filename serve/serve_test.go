@@ -67,7 +67,7 @@ type place struct {
 }
 
 // tried is the level that a person approved last for a place, and until when
-// that matters. An approval that failed matters without an end.
+// that matters. What may be open matters without an end.
 type tried struct {
 	level access.Level
 	until time.Time
@@ -554,7 +554,7 @@ func (m *model) ask(t *rapid.T) {
 	offer, offered := m.rights[device].request[level]
 	live := m.live(device, level)
 	p := place{device, offer.Attr}
-	before := m.notified
+	before, opener := m.notified, m.opener(p)
 
 	status, body := m.agent(t, device, http.MethodPost, "/v1/requests", "request_access",
 		map[string]any{"level": level, "reason": reason})
@@ -599,6 +599,13 @@ func (m *model) ask(t *rapid.T) {
 		require.Equal(t, access.StateOpen, got.State)
 		require.True(t, attr.Expiry.Equal(got.Until), "%s %s", attr.Expiry, got.Until)
 		require.Equal(t, before, m.notified)
+
+		// Whoever waits or looks hears of the same end.
+		if opener != nil && opener.level == level && !attr.Expiry.IsZero() && !attr.Expiry.Equal(opener.until) {
+			m.reached["another end"]++
+			opener.until = attr.Expiry
+			m.told()
+		}
 
 		return
 	}
@@ -799,7 +806,7 @@ func (m *model) approve(t *rapid.T) { //nolint:gocyclo // one case per rule
 
 	require.Equal(t, http.StatusBadGateway, status, body)
 	delete(m.approved, p)
-	m.tried[p] = tried{level: a.level}
+	m.tried[p] = tried{a.level, start.Add(length).Truncate(time.Second)}
 
 	if strings.Contains(body, "Nothing was opened") {
 		m.reached["failed closed"]++
@@ -817,7 +824,7 @@ func (m *model) approve(t *rapid.T) { //nolint:gocyclo // one case per rule
 	require.Contains(t, body, "may be open")
 	require.True(t, m.cannot(http.MethodDelete), "the undo works")
 
-	m.suspect[p] = true
+	m.suspect[p], m.tried[p] = true, tried{level: a.level}
 }
 
 // logged checks the last line about an answer: device, level and person.
@@ -1029,6 +1036,7 @@ func (m *model) isAnswer(t *rapid.T, a *asked, state access.State, device, statu
 	require.Equal(t, state, got.State)
 	require.Equal(t, a.level, got.Level)
 	require.Equal(t, a.id, got.ID)
+	require.True(t, state != access.StateOpen || a.until.Equal(got.Until), "%s, not %s", got.Until, a.until)
 }
 
 // waiting counts the calls of a device that wait.

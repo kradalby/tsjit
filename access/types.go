@@ -31,7 +31,7 @@ type (
 	Level string
 	// Attribute is a posture attribute that tsjit may set.
 	Attribute string
-	// RequestID names one request, such as "k7m2q9xd".
+	// RequestID names one request, such as "k7m2qxd4a5bcnpwz".
 	RequestID string
 	// Reason is what the agent wrote. Never trusted, never logged.
 	Reason string
@@ -183,6 +183,15 @@ func (o Offer) Choices() []Duration {
 	}
 
 	return choices
+}
+
+// Access is one level that is open on a device, or may be. A zero Until has no
+// end.
+type Access struct {
+	Device Device
+	Level  Level
+	Offer  Offer
+	Until  time.Time
 }
 
 // Device is a machine on the tailnet that asks.

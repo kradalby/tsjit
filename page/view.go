@@ -91,7 +91,7 @@ func waitingNode(requests []access.Request) elem.Node {
 	return partNode("waiting", elem.Div(attrs.Props{"aria-live": "polite"}, section...))
 }
 
-func openNode(open []openAccess, incomplete bool) elem.Node {
+func openNode(open []access.Access, incomplete bool) elem.Node {
 	section := []elem.Node{elem.H1(nil, elem.Text("Open now"))}
 
 	if incomplete {

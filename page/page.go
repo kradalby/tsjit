@@ -170,19 +170,11 @@ func (r *reading) isOld() bool {
 	}
 }
 
-// openAccess is one level that is open on a device.
-type openAccess struct {
-	Device access.Device
-	Level  access.Level
-	Offer  access.Offer
-	Until  time.Time
-}
-
 // closable lists what the caller may close, if it is open. An attribute has the
 // level that the policy gives it now. One that the policy no longer offers keeps
 // the level that it was opened for, which a restart forgets. With an error the
 // list may be too short.
-func (s *server) closable(ctx context.Context, c policy.Caller) ([]openAccess, error) {
+func (s *server) closable(ctx context.Context, c policy.Caller) ([]access.Access, error) {
 	askers, err := s.Policy.Askers(ctx)
 
 	type key struct {
@@ -191,7 +183,7 @@ func (s *server) closable(ctx context.Context, c policy.Caller) ([]openAccess, e
 	}
 
 	var (
-		closable []openAccess
+		closable []access.Access
 		offered  = map[key]bool{}
 	)
 
@@ -200,14 +192,14 @@ func (s *server) closable(ctx context.Context, c policy.Caller) ([]openAccess, e
 			offered[key{a.Device.ID, offer.Attr}] = true
 
 			if c.MayApprove(level) {
-				closable = append(closable, openAccess{Device: a.Device, Level: level, Offer: offer})
+				closable = append(closable, access.Access{Device: a.Device, Level: level, Offer: offer})
 			}
 		}
 	}
 
-	for _, r := range s.Store.Tried() {
-		if !offered[key{r.Device.ID, r.Offer.Attr}] && c.MayApprove(r.Level) {
-			closable = append(closable, openAccess{Device: r.Device, Level: r.Level, Offer: r.Offer})
+	for _, a := range s.Store.Tried() {
+		if !offered[key{a.Device.ID, a.Offer.Attr}] && c.MayApprove(a.Level) {
+			closable = append(closable, a)
 		}
 	}
 
@@ -216,7 +208,7 @@ func (s *server) closable(ctx context.Context, c policy.Caller) ([]openAccess, e
 
 // open lists what the caller may close now, and whether something is missing. It
 // asks Tailscale, so the list is right after a restart too.
-func (s *server) open(ctx context.Context, c policy.Caller, last *reading) ([]openAccess, bool) {
+func (s *server) open(ctx context.Context, c policy.Caller, last *reading) ([]access.Access, bool) {
 	// For all devices together.
 	ctx, cancel := context.WithTimeout(ctx, openTimeout)
 	defer cancel()
@@ -229,7 +221,7 @@ func (s *server) open(ctx context.Context, c policy.Caller, last *reading) ([]op
 
 	closable, failed := s.closable(ctx, c)
 
-	var open []openAccess
+	var open []access.Access
 
 	for _, o := range closable {
 		// Without an answer, the next look asks again.
@@ -253,7 +245,7 @@ func (s *server) open(ctx context.Context, c policy.Caller, last *reading) ([]op
 		}
 	}
 
-	slices.SortFunc(open, func(a, b openAccess) int {
+	slices.SortFunc(open, func(a, b access.Access) int {
 		return cmp.Or(strings.Compare(a.Device.Name, b.Device.Name), cmp.Compare(a.Level, b.Level),
 			cmp.Compare(a.Device.ID, b.Device.ID), cmp.Compare(a.Offer.Attr, b.Offer.Attr))
 	})
@@ -395,7 +387,7 @@ func (s *server) close(w http.ResponseWriter, r *http.Request, c policy.Caller) 
 	closable, err := s.closable(r.Context(), c)
 	device, attr := r.PostFormValue("device"), r.PostFormValue("attr")
 
-	i := slices.IndexFunc(closable, func(o openAccess) bool {
+	i := slices.IndexFunc(closable, func(o access.Access) bool {
 		return string(o.Device.ID) == device && string(o.Offer.Attr) == attr
 	})
 	if i < 0 && err != nil {

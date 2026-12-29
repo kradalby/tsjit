@@ -383,6 +383,33 @@ func TestApproveFails(t *testing.T) {
 	}
 }
 
+// What an approval tried stays known, also if it failed: Tailscale may set the
+// attribute all the same. That matters until the end that it would have.
+func TestTried(t *testing.T) {
+	for name, tt := range map[string]struct {
+		breakIt func(*tailscaletest.API)
+		after   int
+	}{
+		"opened":     {breakIt: func(*tailscaletest.API) {}},
+		"undone":     {breakIt: func(a *tailscaletest.API) { a.Endless(true) }},
+		"maybe open": {breakIt: func(a *tailscaletest.API) { a.Endless(true); a.Refuse(http.MethodDelete, "down") }, after: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newFixture(t)
+				r := f.ask(t)
+				tt.breakIt(f.api)
+
+				_, _ = f.Decide(t.Context(), r.ID, ada, half)
+				require.Len(t, f.Tried(), 1)
+
+				time.Sleep(30 * time.Minute) //nolint:forbidigo // the bubble's clock
+				require.Len(t, f.Tried(), tt.after)
+			})
+		})
+	}
+}
+
 // The time that a lost answer costs must not be the time that the undo needs.
 func TestApproveIsUndoneWhenTheAnswerIsLost(t *testing.T) {
 	for _, method := range []string{http.MethodPost, http.MethodGet, http.MethodDelete} {
@@ -459,9 +486,11 @@ func TestWaitUntilExpiry(t *testing.T) {
 
 		time.Sleep(time.Hour) //nolint:forbidigo // the bubble's clock
 
+		start := time.Now()
 		got, err := f.Wait(t.Context(), box, r.ID, MaxDuration)
 		require.NoError(t, err)
 		require.Equal(t, StateExpired, got.State)
+		require.Equal(t, 11*time.Hour, time.Since(start))
 	})
 }
 
@@ -471,8 +500,9 @@ func TestWaitRefuses(t *testing.T) {
 		r := f.ask(t)
 
 		// Another device learns nothing, not even that the request exists.
-		_, err := f.Wait(t.Context(), Device{ID: "nOther"}, r.ID, 0)
+		got, err := f.Wait(t.Context(), Device{ID: "nOther"}, r.ID, 0)
 		require.ErrorIs(t, err, ErrUnknown)
+		require.Empty(t, got)
 
 		ctx, cancel := context.WithCancel(t.Context())
 		for range maxWaits {
@@ -509,6 +539,8 @@ func TestClose(t *testing.T) {
 	got, err := f.Get(r.ID)
 	require.NoError(t, err)
 	require.Equal(t, StateEnded, got.State)
+
+	require.Empty(t, f.Tried())
 
 	// Closing twice is fine.
 	require.NoError(t, f.Close(t.Context(), box, "deploy", deploy.Attr, grace))
@@ -788,9 +820,13 @@ func TestApproveTakesTheAttributeOver(t *testing.T) {
 	_, err = f.Decide(t.Context(), first.ID, ada, half)
 	require.NoError(t, err)
 
+	got, err := f.Get(second.ID)
+	require.NoError(t, err)
+	require.Equal(t, StateEnded, got.State)
+
 	opened := f.Tried()
 	require.Len(t, opened, 1)
-	require.Equal(t, first.ID, opened[0].ID)
+	require.Equal(t, first.Level, opened[0].Level)
 }
 
 // An undo removes the attribute, whoever opened it.
@@ -849,6 +885,19 @@ func TestAskTellsTheEndThatTailscaleHas(t *testing.T) {
 	again := f.ask(t)
 	require.Equal(t, StateOpen, again.State)
 	require.True(t, again.Until.Equal(end), "%s, not %s", again.Until, end)
+
+	// Whoever waits hears the same.
+	got, err := f.Get(r.ID)
+	require.NoError(t, err)
+	require.Equal(t, again, got)
+
+	// Without an end it is not over.
+	f.api.Set(box.ID, string(deploy.Attr), tailscaletest.Attribute{Value: true})
+	require.Zero(t, f.ask(t).Until)
+
+	got, err = f.Get(r.ID)
+	require.NoError(t, err)
+	require.Equal(t, StateOpen, got.State)
 }
 
 // The process ends after Stop, and an undo must not get lost with it.
