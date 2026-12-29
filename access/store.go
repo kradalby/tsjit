@@ -33,7 +33,7 @@ const (
 	rememberFor = 24 * time.Hour
 	// maxWaits is per device, for all agents on it.
 	maxWaits = 16
-	// apiTimeout covers one answer: set, read back and, if need be, undo.
+	// apiTimeout covers one answer: set and read back. An undo gets it again.
 	apiTimeout    = 30 * time.Second
 	notifyTimeout = 5 * time.Second
 )
@@ -455,6 +455,10 @@ func (s *Store) open(ctx context.Context, r Request, until time.Time, by Person)
 	}
 
 	failed := &OpenError{Err: err}
+
+	// A call that hung has used up the time for the answer.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), apiTimeout)
+	defer cancel()
 
 	if undoErr := s.cfg.Attributes.Delete(ctx, r.Device.ID, r.Offer.Attr); undoErr != nil {
 		on, getErr := s.cfg.Attributes.Get(ctx, r.Device.ID)
