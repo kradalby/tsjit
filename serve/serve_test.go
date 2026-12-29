@@ -686,6 +686,10 @@ func (m *model) approve(t *rapid.T) {
 	p := place{a.device, offer.Attr}
 	start := time.Now()
 
+	if attr, on := m.isOn(p); on && m.broken["forget"] && attr.Expiry.Sub(start.Add(length)).Abs() <= time.Minute {
+		t.Skip("what Tailscale forgets to set is there already")
+	}
+
 	form := url.Values{"for": {length.String()}}
 	if hasSeen {
 		form.Set("offer", saw.Digest())
