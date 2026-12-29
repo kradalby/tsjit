@@ -99,6 +99,8 @@
             // {
               goRace = true;
               testFlags = [ "-shuffle=on" ];
+              # Some faults need more than rapid's 100 histories to show.
+              testEnv = "export RAPID_CHECKS=1000";
             }
           );
           golangci-lint = kn.goLint c;

@@ -1,10 +1,13 @@
 package policy
 
 import (
+	"encoding/json/v2"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"pgregory.net/rapid"
 	"tailscale.com/tailcfg"
 
 	"github.com/kradalby/tsjit/access"
@@ -97,4 +100,75 @@ func TestParseRefuses(t *testing.T) {
 		`{"request":{"deploy":{"attr":"custom:jitDeploy","opens":"Root on web","max":"1h"}}}`,
 	))
 	require.ErrorIs(t, err, ErrMalformed, "two offers for one level")
+}
+
+// Any grants add up to all that they give, in any order, or to nothing at all
+// when one is broken or two do not agree.
+func TestParseAddsUpOrRefuses(t *testing.T) {
+	levels := rapid.SampledFrom([]access.Level{"critical", "deploy", "elevated"})
+	offers := rapid.Custom(func(t *rapid.T) access.Offer {
+		return access.Offer{
+			Attr:  rapid.SampledFrom([]access.Attribute{"custom:jitA", "custom:jitB", "custom:jitC"}).Draw(t, "attr"),
+			Opens: "Things",
+			Max:   rapid.SampledFrom([]access.Duration{access.Duration(time.Hour), access.MaxDuration}).Draw(t, "max"),
+		}
+	})
+	grants := rapid.Custom(func(t *rapid.T) Grant {
+		return Grant{
+			Request: rapid.MapOfN(levels, offers, 0, 2).Draw(t, "request"),
+			Approve: rapid.SliceOfN(levels, 0, 2).Draw(t, "approve"),
+		}
+	})
+
+	rapid.Check(t, func(t *rapid.T) {
+		var values []string
+
+		request, approve := map[access.Level]access.Offer{}, map[access.Level]bool{}
+		owner, agree := map[access.Attribute]access.Level{}, true
+
+		for _, g := range rapid.SliceOfN(grants, 0, 3).Draw(t, "grants") {
+			v, err := json.Marshal(g)
+			require.NoError(t, err)
+
+			values = append(values, string(v))
+
+			for level, offer := range g.Request {
+				before, offered := request[level]
+				other, owned := owner[offer.Attr]
+				agree = agree && (!offered || before == offer) && (!owned || other == level)
+				request[level], owner[offer.Attr] = offer, level
+			}
+
+			for _, level := range g.Approve {
+				approve[level] = true
+			}
+		}
+
+		if rapid.IntRange(0, 3).Draw(t, "broken") == 0 {
+			agree = false
+			key := rapid.StringMatching(`[a-z_]{1,8}`).Filter(func(k string) bool {
+				return k != "request" && k != "approve"
+			}).Draw(t, "unknown field")
+			values = append(values, `{"approve":["deploy"],"`+key+`":true}`)
+		}
+
+		got, err := Parse(caps(rapid.Permutation(values).Draw(t, "order")...))
+		if !agree {
+			require.ErrorIs(t, err, ErrMalformed)
+			require.Equal(t, Grant{}, got)
+
+			return
+		}
+
+		require.NoError(t, err)
+		require.Len(t, got.Request, len(request))
+
+		for level, offer := range request {
+			require.Equal(t, offer, got.Request[level])
+		}
+
+		for _, level := range []access.Level{"critical", "deploy", "elevated"} {
+			require.Equal(t, approve[level], slices.Contains(got.Approve, level), level)
+		}
+	})
 }
