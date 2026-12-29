@@ -128,6 +128,27 @@ with subtest("close"):
     if "custom:jitDeploy" in attributes()["attributes"]:
         raise Exception("still open")
 
+with subtest("a stop lets an answer finish that Tailscale has"):
+    request = json.loads(expect(200, ask()))
+    path = f"/r/{request['id']}"
+    body = expect(200, call(person, page + path))
+    offer = re.findall('name="offer"[^>]*value="([^"]+)"', body)[0]
+    person.succeed("systemctl kill -s STOP fake-tailscale")
+    person.succeed(
+        f"curl -s -d for=30m -d offer={offer} {page}{path} >/dev/null 2>&1 &"
+    )
+    # Longer than the web server waits for its connections.
+    server.succeed("sleep 1; systemctl stop --no-block tsjit; sleep 8")
+    person.succeed("systemctl kill -s CONT fake-tailscale")
+    server.wait_until_fails("systemctl is-active tsjit", timeout=60)
+    server.succeed(
+        f"journalctl -u tsjit | grep 'answer=approve request={request['id']}'"
+    )
+
+    server.succeed("systemctl start tsjit")
+    person.wait_until_succeeds(f"curl -fsS {page}/ | grep 'Close now'", timeout=90)
+    expect(303, call(person, f"{page}/close", *form))
+
 with subtest("a tagged device cannot approve"):
     request = json.loads(expect(200, ask()))
     path = f"/r/{request['id']}"
