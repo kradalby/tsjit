@@ -748,7 +748,8 @@ func (m *model) approveAs(t *rapid.T, a *asked, person int) { //nolint:gocyclo /
 
 	status, body := m.post(person, "/r/"+string(a.id), form)
 
-	if sameMind || changedMind {
+	// The page turns others away before anything happens.
+	if (sameMind || changedMind) && m.mayAnswer(person, a.level) {
 		m.told()
 	}
 
