@@ -1411,36 +1411,13 @@ func (m *model) check(t *rapid.T) {
 	m.log.buf.Reset()
 }
 
-// inBubble runs one history on a clock of its own.
-func inBubble(t *testing.T, rt *rapid.T, history func()) {
-	t.Helper()
-
-	// rapid fails with a panic, which must not end the bubble's goroutine.
-	var failed any
-
-	synctest.Test(t, func(*testing.T) {
-		defer func() { failed = recover() }()
-
-		history()
-	})
-
-	switch {
-	case failed == nil:
-	case fmt.Sprintf("%T", failed) == "rapid.invalidData":
-		// Its own line, or rapid takes this for the failure it shrinks.
-		rt.Skip(failed)
-	default:
-		panic(failed)
-	}
-}
-
 // Whatever people, agents, the policy, Tailscale and time do, and in any
 // order: nothing opens without a right, and nothing stays open too long.
 func TestNothingOpensWithoutARight(t *testing.T) {
 	reached := map[string]int{}
 
 	rapid.Check(t, func(rt *rapid.T) {
-		inBubble(t, rt, func() {
+		rapid.SyncTest(rt, func(rt *rapid.T) {
 			m := newModel(rt, reached)
 			defer func() { m.stop() }()
 
@@ -2012,7 +1989,7 @@ func TestAtTheSameTime(t *testing.T) {
 	offer := access.Offer{Attr: "custom:jitDeploy", Opens: "Things", Max: access.Duration(2 * time.Hour)}
 
 	rapid.Check(t, func(rt *rapid.T) {
-		inBubble(t, rt, func() {
+		rapid.SyncTest(rt, func(rt *rapid.T) {
 			m := newModel(rt, reached)
 			defer func() { m.stop() }()
 
