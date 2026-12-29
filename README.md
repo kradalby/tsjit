@@ -66,7 +66,7 @@ shows that.
 ```
 
 - `attr` starts with `custom:jit`. tsjit touches no other attribute.
-- `max` is at most 12 hours.
+- `max` is from a minute to 12 hours.
 - Two levels of one device cannot share an attribute.
 - A value that tsjit does not fully understand refuses that caller everything.
 - A tagged device never approves, whatever its grant says. The device that asks

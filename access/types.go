@@ -154,8 +154,8 @@ func (o Offer) Check() error {
 		return fmt.Errorf("%w: offer without attr", ErrInvalid)
 	case strings.TrimSpace(o.Opens) == "":
 		return fmt.Errorf("%w: offer without opens", ErrInvalid)
-	case o.Max <= 0 || o.Max > MaxDuration:
-		return fmt.Errorf("%w: offer with max %s, want up to %s", ErrInvalid, o.Max, MaxDuration)
+	case o.Max < Duration(time.Minute) || o.Max > MaxDuration:
+		return fmt.Errorf("%w: offer with max %s, want 1m to %s", ErrInvalid, o.Max, MaxDuration)
 	default:
 		return nil
 	}

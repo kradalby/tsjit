@@ -148,6 +148,7 @@ func TestOfferCheck(t *testing.T) {
 		"no attribute": func(o *Offer) { o.Attr = "" },
 		"no words":     func(o *Offer) { o.Opens = " " },
 		"no limit":     func(o *Offer) { o.Max = 0 },
+		"too short":    func(o *Offer) { o.Max = Duration(time.Minute - 1) },
 		"over 12 h":    func(o *Offer) { o.Max = MaxDuration + 1 },
 	} {
 		o := good

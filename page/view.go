@@ -116,7 +116,7 @@ func untilNode(t time.Time) elem.Node {
 	return elem.Text(fmt.Sprintf("Open until %s, %s left", clock(t), left(time.Until(t))))
 }
 
-func clock(t time.Time) string { return t.Local().Format("15:04") } //nolint:gosmopolitan // the approver's clock
+func clock(t time.Time) string { return t.Local().Format("15:04 MST") } //nolint:gosmopolitan // the approver's clock
 
 func left(d time.Duration) string {
 	if d = d.Round(time.Minute); d < 2*time.Hour {
@@ -218,7 +218,9 @@ func spoken(d access.Duration) string {
 		return "1 hour"
 	case t%time.Hour == 0:
 		return fmt.Sprintf("%d hours", t/time.Hour)
+	case t%time.Minute == 0:
+		return fmt.Sprintf("%d min", t/time.Minute)
 	default:
-		return fmt.Sprintf("%.0f min", t.Minutes())
+		return d.String()
 	}
 }
