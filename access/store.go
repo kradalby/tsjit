@@ -108,10 +108,12 @@ type Store struct {
 type entry struct {
 	Request
 
-	// answered is closed when somebody answers.
-	answered chan struct{}
-	busy     bool
+	// busy means that somebody answers it now. It does not run out meanwhile.
+	busy bool
 }
+
+// over reports whether the time of its state is up.
+func (e *entry) over() bool { return !e.busy && !time.Now().Before(e.Until) }
 
 type metrics struct {
 	requests, notifyErrors, tailscaleErrors prometheus.Counter
@@ -176,7 +178,7 @@ func (s *Store) change() {
 // view is the request as it stands now: time moves some states on by itself.
 func (e *entry) view() Request {
 	r := e.Request
-	if !e.busy && !time.Now().Before(r.Until) {
+	if e.over() {
 		switch r.State {
 		case StateWaiting:
 			r.State = StateExpired
@@ -197,7 +199,7 @@ func (s *Store) find(d tailcfg.StableNodeID, l Level) *entry {
 			continue
 		}
 
-		if r := e.view(); r.State == StateWaiting || r.State == StateDenied && (e.busy || time.Now().Before(r.Until)) {
+		if r := e.view(); r.State == StateWaiting || r.State == StateDenied && !e.over() {
 			return e
 		}
 	}
@@ -318,7 +320,7 @@ func (s *Store) add(
 	}
 
 	for id, old := range s.requests {
-		if !old.busy && time.Since(old.Until) > rememberFor {
+		if time.Since(old.Until) > rememberFor {
 			delete(s.requests, id)
 		}
 	}
@@ -326,7 +328,6 @@ func (s *Store) add(
 	e = &entry{
 		ID: newRequestID(), Device: d, Level: l, Offer: offer, Reason: reason,
 		State: StateWaiting, Until: time.Now().Add(waitFor),
-		answered: make(chan struct{}),
 	}
 	s.requests[e.ID] = e
 	s.change()
@@ -393,7 +394,6 @@ func (s *Store) Wait(ctx context.Context, d Device, id RequestID, patience Durat
 	}
 
 	s.waits[d.ID]++
-	answered := s.requests[id].answered
 	s.mu.Unlock()
 
 	defer func() {
@@ -405,17 +405,32 @@ func (s *Store) Wait(ctx context.Context, d Device, id RequestID, patience Durat
 		}
 	}()
 
-	timer := time.NewTimer(min(time.Duration(patience), time.Until(r.Until)))
-	defer timer.Stop()
+	enough := time.NewTimer(time.Duration(patience))
+	defer enough.Stop()
 
-	select {
-	case <-ctx.Done():
-		return Request{}, ctx.Err()
-	case <-timer.C:
-	case <-answered:
+	for {
+		changed := s.Changed()
+		left := time.Until(r.Until)
+
+		if r, err = s.Get(id); err != nil || r.State != StateWaiting {
+			return r, err
+		}
+
+		// Still waiting without time left: the answer under way changes it.
+		var expired <-chan time.Time
+		if left > 0 {
+			expired = time.After(left)
+		}
+
+		select {
+		case <-ctx.Done():
+			return Request{}, ctx.Err()
+		case <-enough.C:
+			return s.Get(id)
+		case <-expired:
+		case <-changed:
+		}
 	}
-
-	return s.Get(id)
 }
 
 // Decide answers a request. The first answer counts, except that the person
@@ -424,30 +439,36 @@ func (s *Store) Decide(ctx context.Context, id RequestID, by Person, answer Deci
 	s.answering <- struct{}{}
 	defer func() { <-s.answering }()
 
+	approve, isApproval := answer.(Approve)
+
 	s.mu.Lock()
-	e := s.requests[id]
-	if e == nil {
+
+	e, ok := s.requests[id]
+	if !ok {
 		s.mu.Unlock()
+
 		return Request{}, ErrUnknown
 	}
+
 	r := e.view()
-	// Keep the request live across its deadline until this answer settles.
-	approve, isApproval := answer.(Approve)
-	changedMind := r.State == StateDenied && isApproval && r.AnsweredBy.ID == by.ID && time.Now().Before(r.Until)
+	changedMind := r.State == StateDenied && !e.over() && isApproval && r.AnsweredBy.ID == by.ID
 	e.busy = r.State == StateWaiting || changedMind
 	s.mu.Unlock()
+
+	if !e.busy {
+		return r, ErrAnswered
+	}
+
 	defer func() {
 		s.mu.Lock()
+		defer s.mu.Unlock()
+
 		e.busy = false
-		s.mu.Unlock()
+		s.change()
 	}()
 
 	if by.Node == r.Device.ID {
 		return r, fmt.Errorf("%w: the device that asks cannot answer", ErrNotAllowed)
-	}
-
-	if r.State != StateWaiting && !changedMind {
-		return r, ErrAnswered
 	}
 
 	// The tap may have waited long for its turn.
@@ -497,12 +518,6 @@ func (s *Store) Decide(ctx context.Context, id RequestID, by Person, answer Deci
 
 	e.State, e.Until, e.AnsweredBy, e.Offer = state, until, by, r.Offer
 
-	if !changedMind {
-		close(e.answered)
-	}
-
-	s.change()
-
 	return e.view(), nil
 }
 
@@ -512,10 +527,7 @@ func (s *Store) reoffer(id RequestID, offer Offer) Request {
 	defer s.mu.Unlock()
 
 	e := s.requests[id]
-	if e.Offer != offer {
-		e.Offer = offer
-		s.change()
-	}
+	e.Offer = offer
 
 	return e.view()
 }

@@ -711,35 +711,113 @@ func TestAskAgainFromAnotherAddress(t *testing.T) {
 	require.Equal(t, moved, got.Device)
 }
 
+// A request that runs out while somebody answers it does not make way for a
+// second one: the answer may still open it.
 func TestAnswerAcrossExpiry(t *testing.T) {
-	for _, denied := range []bool{false, true} {
-		synctest.Test(t, func(t *testing.T) {
-			f := newFixture(t)
-			r := f.ask(t)
-			var want error
-			if denied {
-				var err error
-				r, err = f.Decide(t.Context(), r.ID, ada, Deny{})
+	for name, denied := range map[string]bool{"waiting": false, "denied": true} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newFixture(t)
+				r := f.ask(t)
+
+				var want error
+
+				if denied {
+					var err error
+
+					r, err = f.Decide(t.Context(), r.ID, ada, Deny{})
+					require.NoError(t, err)
+
+					want = ErrDenied
+				}
+
+				time.Sleep(time.Until(r.Until) - time.Second) //nolint:forbidigo // the bubble's clock
+				f.api.Lose(http.MethodPost, true)
+
+				done := make(chan error, 1)
+
+				go func() {
+					_, err := f.Decide(t.Context(), r.ID, ada, half)
+					done <- err
+				}()
+
+				time.Sleep(2 * time.Second) //nolint:forbidigo // the bubble's clock
+
+				got, err := f.Get(r.ID)
 				require.NoError(t, err)
-				want = ErrDenied
-			}
-			time.Sleep(time.Until(r.Until) - time.Second) //nolint:forbidigo // the bubble's clock
-			f.api.Lose(http.MethodPost, true)
-			done := make(chan error, 1)
-			go func() { _, err := f.Decide(t.Context(), r.ID, ada, half); done <- err }()
-			synctest.Wait()
-			time.Sleep(time.Second) //nolint:forbidigo // the bubble's clock
-			got, err := f.Wait(t.Context(), box, r.ID, 0)
-			require.NoError(t, err)
-			require.Equal(t, r, got)
-			if !denied {
-				require.Equal(t, []Request{r}, f.Waiting())
-			}
-			again, err := f.Ask(t.Context(), box, "deploy", "again")
-			require.ErrorIs(t, err, want)
-			require.Equal(t, r, again)
-			require.Error(t, <-done)
-			require.NotEqual(t, r.ID, f.ask(t).ID)
+				require.Equal(t, r, got)
+
+				again, err := f.Ask(t.Context(), box, "deploy", "again")
+				require.ErrorIs(t, err, want)
+				require.Equal(t, r, again)
+
+				if !denied {
+					require.Equal(t, []Request{r}, f.Waiting())
+				}
+
+				// Now it has run out, and the pages must hear that.
+				changed := f.Changed()
+
+				require.Error(t, <-done)
+				synctest.Wait()
+
+				select {
+				case <-changed:
+				default:
+					require.Fail(t, "nobody was told")
+				}
+
+				require.NotEqual(t, r.ID, f.ask(t).ID)
+			})
+		})
+	}
+}
+
+// Who waits hears what became of an answer that was under way when the request
+// ran out, but waits no longer than they said.
+func TestWaitAcrossExpiry(t *testing.T) {
+	for name, tt := range map[string]struct {
+		lose     string
+		patience time.Duration
+		want     State
+		took     time.Duration
+	}{
+		"the answer fails": {lose: http.MethodPost, patience: 12 * time.Hour, want: StateExpired, took: apiTimeout},
+		"patience ends":    {lose: http.MethodPost, patience: 10 * time.Second, want: StateWaiting, took: 10 * time.Second},
+		"the answer opens": {patience: 12 * time.Hour, want: StateOpen, took: 5 * time.Second},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newFixture(t)
+				r := f.ask(t)
+
+				time.Sleep(time.Until(r.Until) - time.Second) //nolint:forbidigo // the bubble's clock
+
+				if tt.lose != "" {
+					f.api.Lose(tt.lose, true)
+				} else {
+					f.cfg.Attributes = &slowRead{Attributes: f.cfg.Attributes, then: func() {
+						time.Sleep(tt.took) //nolint:forbidigo // the bubble's clock
+					}}
+				}
+
+				done := make(chan struct{})
+
+				go func() {
+					defer close(done)
+
+					_, _ = f.Decide(t.Context(), r.ID, ada, half)
+				}()
+
+				synctest.Wait()
+
+				start := time.Now()
+				got, err := f.Wait(t.Context(), box, r.ID, Duration(tt.patience))
+				require.NoError(t, err)
+				require.Equal(t, tt.want, got.State)
+				require.Equal(t, tt.took, time.Since(start))
+				<-done
+			})
 		})
 	}
 }
