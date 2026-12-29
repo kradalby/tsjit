@@ -2102,6 +2102,8 @@ func TestAtTheSameTime(t *testing.T) {
 			m.do(m.ctx, &look, id, offer)
 			end.state = access.State(look.got)
 
+			waiting := map[access.RequestID]bool{id: end.state == access.StateWaiting}
+
 			for _, o := range operations {
 				if o.id == "" || o.id == id {
 					continue
@@ -2110,11 +2112,15 @@ func TestAtTheSameTime(t *testing.T) {
 				// The newest is the one that is not over, if there is one.
 				again := operation{kind: "look"}
 				m.do(m.ctx, &again, o.id, offer)
+				waiting[o.id] = again.got == string(access.StateWaiting)
 
 				if end.again == "" || end.again == access.StateEnded {
 					end.again = access.State(again.got)
 				}
 			}
+
+			maps.DeleteFunc(waiting, func(_ access.RequestID, waits bool) bool { return !waits })
+			require.LessOrEqual(rt, len(waiting), 1, "one request at a time: %v", operations)
 
 			for i, o := range operations {
 				reached[o.kind+" "+o.got]++
