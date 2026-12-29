@@ -648,6 +648,19 @@ func TestDeviceThatCannotBeLookedUp(t *testing.T) {
 	require.Equal(t, http.StatusBadGateway, f.post(t, phone, "/close", closeDeploy).Code)
 }
 
+// It must not keep others open.
+func TestCloseWhileAnotherDeviceCannotBeLookedUp(t *testing.T) {
+	f := newFixture(t)
+	f.api.Set("nBox", "custom:jitDeploy", tailscaletest.Attribute{Value: true, Expiry: time.Now().Add(time.Hour)})
+	f.tailnet.Update(func(n *tailscaletest.Tailnet) { n.Peers[3].Err = errors.New("no answer") })
+
+	index := f.get(t, phone, "/").Body.String()
+	require.Contains(t, index, "may be too short")
+	require.Contains(t, index, "Close now")
+	require.Equal(t, http.StatusSeeOther, f.post(t, phone, "/close", closeDeploy).Code)
+	require.False(t, f.isSet())
+}
+
 // What waits must be there also when Tailscale does not answer.
 func TestIndexDoesNotWaitForTailscale(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
