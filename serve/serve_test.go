@@ -641,7 +641,7 @@ func (m *model) levelsNow(t *rapid.T) {
 var (
 	offerRE = regexp.MustCompile(`<input name="offer" type="hidden" value="([^"]*)">`)
 	liveRE  = regexp.MustCompile(`(?s)hx-sse:connect="([^"]+)">(<(?:section|article).*?</(?:section|article)>)</div>`)
-	closeRE = regexp.MustCompile(`<input name="device" type="hidden" value="([^"]*)"><input name="level" type="hidden" value="([^"]*)">`)
+	closeRE = regexp.MustCompile(`(?s)action="/close".*?<strong>([^<]*)</strong>.*?name="device" type="hidden" value="([^"]*)"><input name="attr" type="hidden" value="([^"]*)">`)
 	// Text that is not escaped would end at its own tag.
 	opensRE  = regexp.MustCompile(`<p class="opens">([^<]*)</p>`)
 	reasonRE = regexp.MustCompile(`<blockquote>([^<]*)</blockquote>`)
@@ -820,65 +820,48 @@ func (m *model) deny(t *rapid.T) {
 }
 
 func (m *model) close(t *rapid.T) {
-	level := drawLevel(t)
-
 	p, _ := drawOpen(t, m)
-	if l, ok := m.levelOf(p); ok {
-		level = l
-	}
+	level, known := m.levelOf(p)
+	person := drawAnswerer(t, m, level)
 
-	device, person := p.device, drawAnswerer(t, m, level)
-
-	var targets []place
-
-	for _, attr := range attrs {
-		p := place{device, attr}
-		if l, ok := m.levelOf(p); ok && l == level {
-			targets = append(targets, p)
-		}
-	}
-
-	may := m.mayAnswer(person, level) && len(targets) > 0
+	may := known && m.mayAnswer(person, level)
 	// Tailscale answers 404 for a device that has left, and tsjit says that.
-	works := !m.cannot(http.MethodDelete) && m.tailnet.Peers[device].Addr != ""
-	_, offered := m.rights[device].request[level]
+	works := !m.cannot(http.MethodDelete) && m.tailnet.Peers[p.device].Addr != ""
+	_, offered := m.rights[p.device].request[level]
 
-	status, body := m.post(person, "/close", url.Values{
-		"device": {string(m.tailnet.Peers[device].ID)}, "level": {string(level)},
-	})
+	status, body := m.post(person, "/close", m.closeForm(p))
 	require.Equal(t, may && works, status == http.StatusSeeOther, "%d %s", status, body)
 
 	if !may {
 		return
 	}
 
-	for _, p := range targets {
-		_, on := m.isOn(p)
-		if _, ok := m.approved[p]; ok && !on {
-			m.reached["closed"]++
+	_, on := m.isOn(p)
+	if _, ok := m.approved[p]; ok && !on {
+		m.reached["closed"]++
 
-			if !offered {
-				m.reached["closed without an offer"]++
-			}
-		}
-
-		if on {
-			require.False(t, works, "closed, but still open")
-
-			continue
-		}
-
-		delete(m.approved, p)
-		delete(m.suspect, p)
-
-		if works {
-			m.endOpen(p)
+		if !offered {
+			m.reached["closed without an offer"]++
 		}
 	}
+
+	if on {
+		require.False(t, works, "closed, but still open")
+
+		return
+	}
+
+	delete(m.approved, p)
+	delete(m.suspect, p)
 
 	if works {
-		m.logged(t, "access closed", "", device, level, person)
+		m.endOpen(p)
+		m.logged(t, "access closed", "", p.device, level, person)
 	}
+}
+
+func (m *model) closeForm(p place) url.Values {
+	return url.Values{"device": {string(m.tailnet.Peers[p.device].ID)}, "attr": {string(p.attr)}}
 }
 
 // remove takes an attribute away in the admin console.
@@ -948,7 +931,7 @@ func (m *model) index(t *rapid.T) {
 		}
 
 		if m.mayAnswer(person, level) {
-			want = append(want, string(m.tailnet.Peers[p.device].ID)+" "+string(level))
+			want = append(want, string(level)+" "+string(m.tailnet.Peers[p.device].ID)+" "+string(p.attr))
 
 			if _, offered := m.rights[p.device].request[level]; !offered {
 				m.reached["listed without an offer"]++
@@ -957,7 +940,7 @@ func (m *model) index(t *rapid.T) {
 	}
 
 	for _, row := range closeRE.FindAllStringSubmatch(body, -1) {
-		got = append(got, row[1]+" "+row[2])
+		got = append(got, strings.Join(row[1:], " "))
 	}
 
 	require.ElementsMatch(t, want, got)
@@ -1530,8 +1513,6 @@ func (m *model) crash(t *rapid.T) {
 		p      place
 		length time.Duration
 		run    func()
-		// others are what the same close closes.
-		others []place
 		// works means that the first call does it all.
 		works = !slices.Contains(slices.Collect(maps.Values(m.broken)), true)
 	)
@@ -1549,16 +1530,7 @@ func (m *model) crash(t *rapid.T) {
 			t.Skip("nobody closes this")
 		}
 
-		for _, attr := range attrs {
-			also := place{p.device, attr}
-			if l, _ := m.levelOf(also); also != p && l == level {
-				others, works = append(others, also), false
-			}
-		}
-
-		run = func() {
-			m.post(person, "/close", url.Values{"device": {string(m.tailnet.Peers[p.device].ID)}, "level": {string(level)}})
-		}
+		run = func() { m.post(person, "/close", m.closeForm(p)) }
 	} else {
 		a := drawAsked(t, m)
 		person := drawAnswerer(t, m, a.level)
@@ -1599,11 +1571,9 @@ func (m *model) crash(t *rapid.T) {
 	m.reached[fmt.Sprintf("crashed after %v late=%t on=%t", l.calls, l.onWay != nil, on)]++
 	m.start(t)
 	m.took(p)
-	m.gone(others)
 
 	if l.onWay != nil {
 		m.arrive(t, p, l.onWay, chosen)
-		m.gone(others)
 	}
 }
 
@@ -1622,16 +1592,6 @@ func (m *model) arrive(t *rapid.T, p place, call *http.Request, chosen func(tail
 	}
 
 	m.took(p)
-}
-
-// gone forgets the places that are off, after a crash that may close them.
-func (m *model) gone(places []place) {
-	for _, p := range places {
-		if _, on := m.isOn(p); !on {
-			delete(m.approved, p)
-			delete(m.suspect, p)
-		}
-	}
 }
 
 // took makes what Tailscale has the truth, after a crash.
@@ -1950,7 +1910,7 @@ func (m *model) do(ctx context.Context, o *operation, id access.RequestID, offer
 	case "deny":
 		form("/r/"+string(id), url.Values{"answer": {"deny"}})
 	case "close":
-		form("/close", url.Values{"device": {"nBox"}, "level": {"deploy"}})
+		form("/close", m.closeForm(place{0, "custom:jitDeploy"}))
 	case "look":
 		state(yes(m.h.API, http.MethodGet, "/v1/requests/"+string(id), "", ""))
 	case "ask":

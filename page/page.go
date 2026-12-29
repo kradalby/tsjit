@@ -359,21 +359,6 @@ func explain(err error) (int, string) {
 }
 
 func (s *server) close(w http.ResponseWriter, r *http.Request, c policy.Caller) {
-	var level access.Level
-
-	device := tailcfg.StableNodeID(r.PostFormValue("device"))
-	if err := level.UnmarshalText([]byte(r.PostFormValue("level"))); err != nil {
-		s.problem(w, r, c, http.StatusBadRequest, "There is no such level.")
-
-		return
-	}
-
-	if !c.MayApprove(level) {
-		s.refuse(w, r)
-
-		return
-	}
-
 	closable, err := s.closable(r.Context(), c)
 	if err != nil {
 		s.showIndex(w, r, c, http.StatusBadGateway, "The list of devices is not available, so this is still open.")
@@ -381,20 +366,23 @@ func (s *server) close(w http.ResponseWriter, r *http.Request, c policy.Caller) 
 		return
 	}
 
-	closable = slices.DeleteFunc(closable, func(o openAccess) bool { return o.Device.ID != device || o.Level != level })
-	if len(closable) == 0 {
-		s.problem(w, r, c, http.StatusNotFound, "tsjit does not know this access. If it is still open, it ends by itself, "+
-			"or you can remove the attribute in the Tailscale admin console.")
+	device, attr := r.PostFormValue("device"), r.PostFormValue("attr")
+
+	i := slices.IndexFunc(closable, func(o openAccess) bool {
+		return string(o.Device.ID) == device && string(o.Offer.Attr) == attr
+	})
+	if i < 0 {
+		s.problem(w, r, c, http.StatusNotFound, "tsjit knows no such access that you may close. If it is still open, "+
+			"it ends by itself, or you can remove the attribute in the Tailscale admin console.")
 
 		return
 	}
 
-	for _, o := range closable {
-		if err := s.Store.Close(r.Context(), o.Device, level, o.Offer.Attr, c.Person); err != nil {
-			s.showIndex(w, r, c, http.StatusBadGateway, "This is still open. The error: "+err.Error())
+	o := closable[i]
+	if err := s.Store.Close(r.Context(), o.Device, o.Level, o.Offer.Attr, c.Person); err != nil {
+		s.showIndex(w, r, c, http.StatusBadGateway, "This is still open. The error: "+err.Error())
 
-			return
-		}
+		return
 	}
 
 	http.Redirect(w, r, "/", http.StatusSeeOther)

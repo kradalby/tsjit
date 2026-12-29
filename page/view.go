@@ -96,7 +96,7 @@ func openNode(open []openAccess, incomplete bool) elem.Node {
 			elem.Span(nil, elem.Text(o.Offer.Opens)),
 			elem.Span(nil, untilNode(o.Until)),
 			hidden("device", string(o.Device.ID)),
-			hidden("level", string(o.Level)),
+			hidden("attr", string(o.Offer.Attr)),
 			elem.Button(attrs.Props{attrs.Class: "deny"}, elem.Text("Close now")),
 		))
 	}

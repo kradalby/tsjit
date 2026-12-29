@@ -154,6 +154,8 @@ func (f *fixture) do(t testing.TB, r *http.Request, from string, headers ...stri
 var (
 	halfHour = url.Values{"for": {"30m"}, "offer": {access.Offer{Attr: "custom:jitDeploy", Opens: "Root on web & db"}.Digest()}}
 	deny     = url.Values{"answer": {"deny"}}
+
+	closeDeploy = url.Values{"device": {"nBox"}, "attr": {"custom:jitDeploy"}}
 )
 
 func TestRequestPage(t *testing.T) {
@@ -355,7 +357,14 @@ func TestWhoMayNot(t *testing.T) {
 			require.NotContains(t, w.Body.String(), "Deploy the page")
 			require.Equal(t, http.StatusForbidden, f.post(t, from, path, halfHour).Code)
 			require.Equal(t, http.StatusForbidden, f.post(t, from, path, deny).Code)
-			require.Equal(t, http.StatusForbidden, f.post(t, from, "/close", url.Values{"device": {"nBox"}, "level": {"deploy"}}).Code)
+
+			want := http.StatusForbidden
+			if from == juniors {
+				// Who may close something hears only that this is not theirs.
+				want = http.StatusNotFound
+			}
+
+			require.Equal(t, want, f.post(t, from, "/close", closeDeploy).Code)
 		})
 	}
 
@@ -442,7 +451,7 @@ func TestBadForms(t *testing.T) {
 	require.Equal(t, http.StatusNotFound, f.get(t, phone, "/r/aaaaaaaaaaaaaaaa").Code)
 	require.Equal(t, http.StatusNotFound, f.get(t, phone, "/r/x").Code)
 	require.Equal(t, http.StatusNotFound, f.get(t, phone, "/nothing").Code)
-	require.Equal(t, http.StatusNotFound, f.post(t, phone, "/close", url.Values{"device": {"nGone"}, "level": {"deploy"}}).Code)
+	require.Equal(t, http.StatusNotFound, f.post(t, phone, "/close", url.Values{"device": {"nGone"}, "attr": {"custom:jitDeploy"}}).Code)
 }
 
 func TestIndex(t *testing.T) {
@@ -489,16 +498,14 @@ func TestClose(t *testing.T) {
 	path := f.ask(t, "Deploy the page")
 	require.Equal(t, http.StatusSeeOther, f.post(t, phone, path, halfHour).Code)
 
-	form := url.Values{"device": {"nBox"}, "level": {"deploy"}}
-
 	f.api.Refuse(http.MethodDelete, "down")
 
-	w := f.post(t, tablet, "/close", form)
+	w := f.post(t, tablet, "/close", closeDeploy)
 	require.Equal(t, http.StatusBadGateway, w.Code)
 	require.Contains(t, w.Body.String(), "still open")
 
 	f.api.Refuse(http.MethodDelete, "")
-	require.Equal(t, http.StatusSeeOther, f.post(t, tablet, "/close", form).Code)
+	require.Equal(t, http.StatusSeeOther, f.post(t, tablet, "/close", closeDeploy).Code)
 	require.False(t, f.isSet())
 	require.Contains(t, f.get(t, phone, path).Body.String(), "is over")
 }
@@ -524,15 +531,54 @@ func TestCloseWithoutAnOffer(t *testing.T) {
 			require.Contains(t, body, "Close now")
 			require.NotContains(t, f.get(t, juniors, "/").Body.String(), "Close now")
 
-			form := url.Values{"device": {"nBox"}, "level": {"deploy"}}
-			require.Equal(t, http.StatusForbidden, f.post(t, juniors, "/close", form).Code)
+			require.Equal(t, http.StatusNotFound, f.post(t, juniors, "/close", closeDeploy).Code)
 			require.True(t, f.isSet())
 
-			require.Equal(t, http.StatusSeeOther, f.post(t, tablet, "/close", form).Code)
+			require.Equal(t, http.StatusSeeOther, f.post(t, tablet, "/close", closeDeploy).Code)
 			require.False(t, f.isSet())
 			require.NotContains(t, f.get(t, tablet, "/").Body.String(), "Close now")
 			require.Contains(t, f.get(t, phone, path).Body.String(), "is over")
 		})
+	}
+}
+
+// The policy gave the level another attribute while the old one was open. Each
+// button closes what its card shows.
+func TestCloseOneOfTwo(t *testing.T) {
+	f := newFixture(t)
+	path := f.ask(t, "Deploy the page")
+	require.Equal(t, http.StatusSeeOther, f.post(t, phone, path, halfHour).Code)
+
+	f.tailnet.Update(func(n *tailscaletest.Tailnet) {
+		n.Peers[0].Caps = tailcfg.PeerCapMap{policy.Cap: {
+			`{"request":{"deploy":{"attr":"custom:jitNew","opens":"More","max":"2h"}}}`,
+		}}
+	})
+	f.api.Set("nBox", "custom:jitNew", tailscaletest.Attribute{Value: true, Expiry: time.Now().Add(time.Hour)})
+
+	for _, card := range regexp.MustCompile(`<form.*?</form>`).FindAllString(f.get(t, phone, "/").Body.String(), -1) {
+		if strings.Contains(card, "More") {
+			require.Equal(t, http.StatusSeeOther, f.tap(t, phone, "/close", card, url.Values{}).Code)
+		}
+	}
+
+	_, isOn := f.api.Attribute("nBox", "custom:jitNew")
+	require.False(t, isOn)
+	require.True(t, f.isSet())
+}
+
+// What a form names is closed only if the caller may close it.
+func TestCloseSomethingElse(t *testing.T) {
+	f := newFixture(t)
+	other := tailscaletest.Attribute{Value: true, Expiry: time.Now().Add(time.Hour)}
+
+	for _, attr := range []string{"custom:jitSpare", "custom:other"} {
+		f.api.Set("nBox", attr, other)
+
+		require.Equal(t, http.StatusNotFound, f.post(t, phone, "/close", url.Values{"device": {"nBox"}, "attr": {attr}}).Code)
+
+		_, isOn := f.api.Attribute("nBox", attr)
+		require.True(t, isOn)
 	}
 }
 
@@ -550,11 +596,11 @@ func TestCloseAfterTheLevelWasRenamed(t *testing.T) {
 	})
 
 	require.NotContains(t, f.get(t, tablet, "/").Body.String(), "Close now")
-	require.Equal(t, http.StatusNotFound, f.post(t, tablet, "/close", url.Values{"device": {"nBox"}, "level": {"deploy"}}).Code)
+	require.Equal(t, http.StatusNotFound, f.post(t, tablet, "/close", closeDeploy).Code)
 	require.True(t, f.isSet())
 
 	require.Contains(t, f.get(t, juniors, "/").Body.String(), "Close now")
-	require.Equal(t, http.StatusSeeOther, f.post(t, juniors, "/close", url.Values{"device": {"nBox"}, "level": {"elevated"}}).Code)
+	require.Equal(t, http.StatusSeeOther, f.post(t, juniors, "/close", closeDeploy).Code)
 	require.False(t, f.isSet())
 	require.Contains(t, f.get(t, phone, path).Body.String(), "is over")
 }

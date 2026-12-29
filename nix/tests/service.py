@@ -123,7 +123,7 @@ with subtest("a restart forgets requests, but not access"):
         raise Exception("asked again for access that is open")
 
 with subtest("close"):
-    form = ("-d", f"device={device}", "-d", "level=deploy")
+    form = ("-d", f"device={device}", "-d", "attr=custom:jitDeploy")
     expect(303, call(person, f"{page}/close", *form))
     if "custom:jitDeploy" in attributes()["attributes"]:
         raise Exception("still open")
