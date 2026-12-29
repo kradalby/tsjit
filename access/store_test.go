@@ -598,6 +598,29 @@ func TestAskWhileAnotherAskIsApproved(t *testing.T) {
 	require.Equal(t, StateOpen, got.State, "open, so not over")
 }
 
+// A level that moved to another attribute is asked for anew. What is open under
+// the old one does not end by that.
+func TestAskAfterTheAttributeChanged(t *testing.T) {
+	f := newFixture(t)
+	first := f.ask(t)
+
+	_, err := f.Decide(t.Context(), first.ID, ada, half)
+	require.NoError(t, err)
+
+	moved := deploy
+	moved.Attr = "custom:jitNew"
+	f.policy["deploy"] = moved
+
+	second := f.ask(t)
+	require.Equal(t, StateWaiting, second.State)
+	require.Equal(t, second.ID, f.ask(t).ID)
+
+	got, err := f.Get(first.ID)
+	require.NoError(t, err)
+	require.Equal(t, StateOpen, got.State)
+	require.True(t, f.isSet())
+}
+
 // Someone removed the attribute in the admin console.
 func TestAskAfterAccessWasRemovedElsewhere(t *testing.T) {
 	f := newFixture(t)

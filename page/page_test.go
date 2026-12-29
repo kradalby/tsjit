@@ -471,6 +471,62 @@ func TestClose(t *testing.T) {
 	require.Contains(t, f.get(t, phone, path).Body.String(), "is over")
 }
 
+// The policy takes back the offer, not what is open. Who could approve it can
+// still see and close it, and nobody else.
+func TestCloseWithoutAnOffer(t *testing.T) {
+	for name, caps := range map[string]tailcfg.PeerCapMap{
+		"no grant":          nil,
+		"level gone":        {policy.Cap: {`{"request":{"elevated":{"attr":"custom:jitElevated","opens":"Orders","max":"8h"}}}`}},
+		"another attribute": {policy.Cap: {`{"request":{"deploy":{"attr":"custom:jitNew","opens":"Orders","max":"8h"}}}`}},
+		"malformed":         {policy.Cap: {`{"request":"deploy"}`}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			path := f.ask(t, "Deploy the page")
+			require.Equal(t, http.StatusSeeOther, f.post(t, phone, path, halfHour).Code)
+
+			f.tailnet.Update(func(n *tailscaletest.Tailnet) { n.Peers[0].Caps = caps })
+
+			body := f.get(t, tablet, "/").Body.String()
+			require.Contains(t, body, "Root on web &amp; db")
+			require.Contains(t, body, "Close now")
+			require.NotContains(t, f.get(t, juniors, "/").Body.String(), "Close now")
+
+			form := url.Values{"device": {"nBox"}, "level": {"deploy"}}
+			require.Equal(t, http.StatusForbidden, f.post(t, juniors, "/close", form).Code)
+			require.True(t, f.isSet())
+
+			require.Equal(t, http.StatusSeeOther, f.post(t, tablet, "/close", form).Code)
+			require.False(t, f.isSet())
+			require.NotContains(t, f.get(t, tablet, "/").Body.String(), "Close now")
+			require.Contains(t, f.get(t, phone, path).Body.String(), "is over")
+		})
+	}
+}
+
+// What the policy calls an attribute now decides who may close it.
+func TestCloseAfterTheLevelWasRenamed(t *testing.T) {
+	f := newFixture(t)
+	path := f.ask(t, "Deploy the page")
+	require.Equal(t, http.StatusSeeOther, f.post(t, phone, path, halfHour).Code)
+
+	f.tailnet.Update(func(n *tailscaletest.Tailnet) {
+		n.Peers[0].Caps = tailcfg.PeerCapMap{policy.Cap: {
+			`{"request":{"elevated":{"attr":"custom:jitDeploy","opens":"All","max":"2h"}}}`,
+		}}
+		n.Peers[2].Caps = tailcfg.PeerCapMap{policy.Cap: {`{"approve":["deploy"]}`}}
+	})
+
+	require.NotContains(t, f.get(t, tablet, "/").Body.String(), "Close now")
+	require.Equal(t, http.StatusNotFound, f.post(t, tablet, "/close", url.Values{"device": {"nBox"}, "level": {"deploy"}}).Code)
+	require.True(t, f.isSet())
+
+	require.Contains(t, f.get(t, juniors, "/").Body.String(), "Close now")
+	require.Equal(t, http.StatusSeeOther, f.post(t, juniors, "/close", url.Values{"device": {"nBox"}, "level": {"elevated"}}).Code)
+	require.False(t, f.isSet())
+	require.Contains(t, f.get(t, phone, path).Body.String(), "is over")
+}
+
 // event is one message of a stream.
 type event struct{ id, data string }
 
