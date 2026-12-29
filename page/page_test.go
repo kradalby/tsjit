@@ -1,12 +1,15 @@
 package page
 
 import (
+	"bufio"
 	"context"
+	"html"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -98,10 +101,10 @@ func (f *fixture) isSet() bool {
 	return ok
 }
 
-func (f *fixture) get(t testing.TB, from, path string, headers ...string) *httptest.ResponseRecorder {
+func (f *fixture) get(t testing.TB, from, path string) *httptest.ResponseRecorder {
 	t.Helper()
 
-	return f.do(t, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+host+path, nil), from, headers...)
+	return f.do(t, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+host+path, nil), from)
 }
 
 func (f *fixture) post(t testing.TB, from, path string, form url.Values, headers ...string) *httptest.ResponseRecorder {
@@ -192,7 +195,7 @@ func TestStaticFiles(t *testing.T) {
 		require.Contains(t, w.Header().Get("Cache-Control"), "immutable", part)
 	}
 
-	require.Equal(t, 2, found, "a stylesheet and a script")
+	require.Equal(t, 3, found, "a stylesheet and two scripts")
 }
 
 func TestApprove(t *testing.T) {
@@ -385,33 +388,132 @@ func TestClose(t *testing.T) {
 	require.Contains(t, f.get(t, phone, path).Body.String(), "is over")
 }
 
-// An open page asks for news and is left alone while there is none.
-func TestPolling(t *testing.T) {
-	f := newFixture(t)
-	path := f.ask(t, "Deploy the page")
+// event is one message of a stream.
+type event struct{ id, data string }
 
-	partial := []string{"HX-Request", "true", "HX-Request-Type", "partial"}
-	require.Contains(t, f.get(t, phone, path).Body.String(), path+"?seen=waiting")
-	require.Equal(t, http.StatusNoContent, f.get(t, phone, path+"?seen=waiting", partial...).Code)
+// listen opens the stream that the page at path connects to, as the browser on
+// the phone does.
+func (f *fixture) listen(t testing.TB, path string, headers ...string) (string, <-chan event) {
+	t.Helper()
+
+	connect := regexp.MustCompile(`hx-sse:connect="([^"]+)"`).FindStringSubmatch(f.get(t, phone, path).Body.String())
+	require.Len(t, connect, 2)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.RemoteAddr = phone
+		f.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+
+	r, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+html.UnescapeString(connect[1]), nil)
+	require.NoError(t, err)
+
+	r.Host = host
+	for i := 0; i < len(headers); i += 2 {
+		r.Header.Set(headers[i], headers[i+1])
+	}
+
+	resp, err := srv.Client().Do(r) //nolint:gosec // our own test server
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = resp.Body.Close() })
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Equal(t, "text/event-stream", resp.Header.Get("Content-Type"))
+
+	events := make(chan event)
+
+	go func() {
+		defer close(events)
+
+		var e event
+
+		for lines := bufio.NewScanner(resp.Body); lines.Scan(); {
+			switch name, value, _ := strings.Cut(lines.Text(), ": "); name {
+			case "id":
+				e.id = value
+			case "data":
+				e.data += value + "\n"
+			case "":
+				if e.data != "" {
+					select {
+					case events <- e:
+					case <-ctx.Done():
+						return
+					}
+				}
+
+				e = event{}
+			}
+		}
+	}()
+
+	return connect[1], events
+}
+
+func next(t testing.TB, events <-chan event) event {
+	t.Helper()
+
+	select {
+	case e, ok := <-events:
+		require.True(t, ok, "the stream ended")
+
+		return e
+	case <-time.After(5 * time.Second):
+		require.Fail(t, "no event came")
+
+		return event{}
+	}
+}
+
+// An open page hears of an answer from elsewhere, and of nothing before it.
+func TestRequestStream(t *testing.T) {
+	f := newFixture(t)
+	path := f.ask(t, "Deploy the page\nand the rest")
+	_, events := f.listen(t, path)
 
 	require.Equal(t, http.StatusSeeOther, f.post(t, tablet, path, deny).Code)
 
-	w := f.get(t, phone, path+"?seen=waiting", partial...)
-	require.Equal(t, http.StatusOK, w.Code)
-	require.Contains(t, w.Body.String(), "Denied by Grace")
-	require.NotContains(t, w.Body.String(), "<html")
+	e := next(t, events)
+	require.Contains(t, e.data, "Denied by Grace")
+	require.Contains(t, e.data, "Deploy the page\nand the rest")
+	require.NotContains(t, e.data, "<html")
+	require.NotContains(t, e.data, "hx-sse:connect")
+
+	// The browser connects again with the page it has.
+	_, again := f.listen(t, path, "Last-Event-ID", "old")
+	require.Equal(t, e, next(t, again))
 }
 
-func TestPollingIndex(t *testing.T) {
+func TestIndexStream(t *testing.T) {
 	f := newFixture(t)
-	partial := []string{"HX-Request", "true", "HX-Request-Type", "partial"}
-
-	require.Equal(t, http.StatusNoContent, f.get(t, phone, "/waiting?seen=", partial...).Code)
+	_, events := f.listen(t, "/")
 
 	path := f.ask(t, "Deploy the page")
+	require.Contains(t, next(t, events).data, path)
 
-	w := f.get(t, phone, "/waiting?seen=", partial...)
-	require.Equal(t, http.StatusOK, w.Code)
-	require.Contains(t, w.Body.String(), path)
-	require.Equal(t, http.StatusNoContent, f.get(t, phone, "/waiting?seen="+strings.TrimPrefix(path, "/r/"), partial...).Code)
+	require.Equal(t, http.StatusSeeOther, f.post(t, tablet, path, deny).Code)
+	require.NotContains(t, next(t, events).data, path)
+}
+
+// A right that is gone ends the stream, before it says more.
+func TestStreamChecksRights(t *testing.T) {
+	f := newFixture(t)
+	path := f.ask(t, "Deploy the page")
+	connect, events := f.listen(t, path)
+
+	f.tailnet.Update(func(n *tailscaletest.Tailnet) { n.Peers[1].Caps = nil })
+	require.Equal(t, http.StatusSeeOther, f.post(t, tablet, path, deny).Code)
+
+	select {
+	case e, ok := <-events:
+		require.False(t, ok, "heard %v", e)
+	case <-time.After(5 * time.Second):
+		require.Fail(t, "the stream stayed open")
+	}
+
+	for _, from := range []string{phone, tagged, nobody, juniors} {
+		require.Equal(t, http.StatusForbidden, f.get(t, from, html.UnescapeString(connect)).Code, from)
+	}
 }

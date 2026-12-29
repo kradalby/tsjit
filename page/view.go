@@ -7,8 +7,8 @@ import (
 	"github.com/chasefleming/elem-go"
 	"github.com/chasefleming/elem-go/attrs"
 
-	"github.com/kradalby/kra/htmx"
 	"github.com/kradalby/kra/htmxjs"
+	"github.com/kradalby/kra/htmxsse"
 
 	"github.com/kradalby/tsjit/access"
 	"github.com/kradalby/tsjit/policy"
@@ -30,12 +30,18 @@ func documentNode(title, css string, c policy.Caller, body ...elem.Node) elem.No
 			elem.Title(nil, elem.Text(title)),
 			elem.Link(attrs.Props{attrs.Rel: "stylesheet", attrs.Href: css}),
 			htmxjs.Script(),
+			htmxsse.Script(),
 		),
 		elem.Body(nil,
 			elem.Header(nil, elem.A(attrs.Props{attrs.Href: "/"}, elem.Text("tsjit")), who),
 			elem.Main(nil, body...),
 		),
 	)
+}
+
+// liveNode shows body, and what the stream at path sends in its place.
+func liveNode(path string, body elem.Node) elem.Node {
+	return elem.Div(attrs.Props{"hx-sse:connect": path + "?seen=" + digest(body.Render())}, body)
 }
 
 func noticeNode(text string) elem.Node {
@@ -61,9 +67,7 @@ func waitingNode(requests []access.Request) elem.Node {
 		))
 	}
 
-	return elem.Section(htmx.HX{
-		Get: "/waiting?seen=" + seen(requests), Trigger: "every 5s", Swap: "outerHTML",
-	}.Apply(attrs.Props{"aria-live": "polite"}), section...)
+	return elem.Section(attrs.Props{"aria-live": "polite"}, section...)
 }
 
 func openNode(open []openAccess, incomplete bool) elem.Node {
@@ -149,13 +153,7 @@ func requestNode(r access.Request, c policy.Caller) elem.Node {
 		article = append(article, buttonsNode(path, r))
 	}
 
-	props := attrs.Props{}
-	// The states after these do not change any more.
-	if r.State == access.StateWaiting || r.State == access.StateOpen || r.State == access.StateDenied {
-		props = htmx.HX{Get: path + "?seen=" + string(r.State), Trigger: "every 3s", Swap: "outerHTML"}.Apply(props)
-	}
-
-	return elem.Article(props, article...)
+	return elem.Article(nil, article...)
 }
 
 func stateNode(r access.Request, mine bool) elem.Node {

@@ -473,6 +473,41 @@ func TestClose(t *testing.T) {
 	require.NoError(t, f.Close(t.Context(), box, "deploy", grace))
 }
 
+// Every change that a page shows must wake it.
+func TestChanged(t *testing.T) {
+	f := newFixture(t)
+	woken := func(what string, change func()) {
+		changed := f.Changed()
+		change()
+
+		select {
+		case <-changed:
+		default:
+			require.Fail(t, "nobody was told", what)
+		}
+	}
+
+	var r Request
+
+	woken("ask", func() { r = f.ask(t) })
+
+	quiet := f.Changed()
+
+	f.ask(t)
+
+	select {
+	case <-quiet:
+		require.Fail(t, "a second ask changes nothing")
+	default:
+	}
+
+	woken("approve", func() {
+		_, err := f.Decide(t.Context(), r.ID, ada, half)
+		require.NoError(t, err)
+	})
+	woken("close", func() { require.NoError(t, f.Close(t.Context(), box, "deploy", grace)) })
+}
+
 func TestCloseFails(t *testing.T) {
 	f := newFixture(t)
 	r := f.ask(t)

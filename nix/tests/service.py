@@ -100,7 +100,11 @@ with subtest("ask, wait, approve"):
     body = expect(200, call(person, page + path))
     if "Deploy the page" not in body or "30 min" not in body:
         raise Exception(body)
+    # As an open page does: it hears of the answer without asking again.
+    person.succeed(f"curl -sN --max-time 60 {page}{path}/events >/tmp/events 2>&1 &")
+    person.wait_until_succeeds("grep 'asks for' /tmp/events", timeout=20)
     expect(303, call(person, page + path, "-d", "for=30m"))
+    person.wait_until_succeeds("grep 'Approved by alice' /tmp/events", timeout=20)
     agent.wait_until_succeeds("grep '\"state\":\"open\"' /tmp/answer", timeout=20)
 
     got = attributes()

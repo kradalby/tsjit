@@ -16,8 +16,8 @@ import (
 	"github.com/chasefleming/elem-go"
 
 	"github.com/kradalby/kra/assets"
-	"github.com/kradalby/kra/htmx"
 	"github.com/kradalby/kra/htmxjs"
+	"github.com/kradalby/kra/htmxsse"
 	"github.com/kradalby/kra/tsauth"
 	"tailscale.com/tailcfg"
 
@@ -62,8 +62,10 @@ func New(cfg Config) (http.Handler, error) {
 	mux.Handle("GET "+staticPrefix, static.Handler())
 	mux.Handle("GET "+htmxjs.Prefix, htmxjs.Handler())
 	mux.HandleFunc("GET /{$}", s.approver(s.index))
-	mux.HandleFunc("GET /waiting", s.approver(s.waiting))
+	mux.Handle("GET "+htmxsse.Prefix, htmxsse.Handler())
+	mux.HandleFunc("GET /events", s.approver(s.indexEvents))
 	mux.HandleFunc("GET /r/{id}", s.approver(s.request))
+	mux.HandleFunc("GET /r/{id}/events", s.approver(s.requestEvents))
 	mux.HandleFunc("POST /r/{id}", s.approver(s.answer))
 	mux.HandleFunc("POST /close", s.approver(s.close))
 	mux.HandleFunc("/", s.approver(func(w http.ResponseWriter, r *http.Request, c policy.Caller) {
@@ -131,32 +133,15 @@ func (s *server) showIndex(w http.ResponseWriter, r *http.Request, c policy.Call
 		s.Log.ErrorContext(r.Context(), "page: listing open access", "err", err)
 	}
 
-	s.write(w, r, status, "tsjit", c, noticeNode(notice), waitingNode(s.waitingFor(c)), openNode(open, err != nil))
+	s.write(w, r, status, "tsjit", c, noticeNode(notice), liveNode("/events", waitingNode(s.waitingFor(c))), openNode(open, err != nil))
 }
 
 func (s *server) waitingFor(c policy.Caller) []access.Request {
 	return slices.DeleteFunc(s.Store.Waiting(), func(r access.Request) bool { return !c.MayApprove(r.Level) })
 }
 
-func (s *server) waiting(w http.ResponseWriter, r *http.Request, c policy.Caller) {
-	requests := s.waitingFor(c)
-	if r.FormValue("seen") == seen(requests) {
-		w.WriteHeader(http.StatusNoContent)
-
-		return
-	}
-
-	s.fragment(w, r, waitingNode(requests))
-}
-
-// seen names the requests on a page, so that a poll can tell if it is old.
-func seen(requests []access.Request) string {
-	ids := make([]string, 0, len(requests))
-	for _, r := range requests {
-		ids = append(ids, string(r.ID))
-	}
-
-	return strings.Join(ids, ".")
+func (s *server) indexEvents(w http.ResponseWriter, r *http.Request, _ policy.Caller) {
+	s.stream(w, r, func(c policy.Caller) (elem.Node, bool) { return waitingNode(s.waitingFor(c)), true })
 }
 
 // openAccess is one level that is open on a device.
@@ -236,23 +221,25 @@ func (s *server) request(w http.ResponseWriter, r *http.Request, c policy.Caller
 		return
 	}
 
-	if !htmx.IsPartial(r) {
-		s.showRequest(w, r, c, req, http.StatusOK, "")
+	s.showRequest(w, r, c, req, http.StatusOK, "")
+}
 
+func (s *server) requestEvents(w http.ResponseWriter, r *http.Request, c policy.Caller) {
+	req, ok := s.find(w, r, c)
+	if !ok {
 		return
 	}
 
-	if r.FormValue("seen") == string(req.State) {
-		w.WriteHeader(http.StatusNoContent)
+	s.stream(w, r, func(c policy.Caller) (elem.Node, bool) {
+		req, err := s.Store.Get(req.ID)
 
-		return
-	}
-
-	s.fragment(w, r, requestNode(req, c))
+		return requestNode(req, c), err == nil && c.MayApprove(req.Level)
+	})
 }
 
 func (s *server) showRequest(w http.ResponseWriter, r *http.Request, c policy.Caller, req access.Request, status int, notice string) {
-	s.write(w, r, status, string(req.Level)+" on "+req.Device.Name, c, noticeNode(notice), requestNode(req, c))
+	s.write(w, r, status, string(req.Level)+" on "+req.Device.Name, c, noticeNode(notice),
+		liveNode("/r/"+string(req.ID)+"/events", requestNode(req, c)))
 }
 
 // decision reads the button that was tapped.
@@ -372,14 +359,6 @@ func (s *server) write(w http.ResponseWriter, r *http.Request, status int, title
 	w.WriteHeader(status)
 
 	if _, err := w.Write([]byte(documentNode(title, s.static.URL("tsjit.css"), c, body...).Render())); err != nil {
-		s.Log.DebugContext(r.Context(), "page: writing", "err", err)
-	}
-}
-
-func (s *server) fragment(w http.ResponseWriter, r *http.Request, n elem.Node) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-
-	if _, err := w.Write([]byte(n.Render())); err != nil {
 		s.Log.DebugContext(r.Context(), "page: writing", "err", err)
 	}
 }

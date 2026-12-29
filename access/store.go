@@ -95,6 +95,7 @@ type Store struct {
 	mu       sync.Mutex
 	requests map[RequestID]*entry
 	waits    map[tailcfg.StableNodeID]int
+	changed  chan struct{}
 }
 
 type entry struct {
@@ -122,6 +123,7 @@ func New(cfg Config) (*Store, error) {
 		cfg:      cfg,
 		requests: map[RequestID]*entry{},
 		waits:    map[tailcfg.StableNodeID]int{},
+		changed:  make(chan struct{}),
 		metrics: metrics{
 			requests:        counter("requests_total", "Requests that people were asked to answer."),
 			notifyErrors:    counter("notify_errors_total", "Requests that no notification was sent for."),
@@ -145,6 +147,21 @@ func New(cfg Config) (*Store, error) {
 	}
 
 	return s, nil
+}
+
+// Changed returns a channel that closes when a request comes or changes. Take
+// it before you read what you show. Time moves requests on without it.
+func (s *Store) Changed() <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.changed
+}
+
+// change wakes everybody who listens. The caller holds mu.
+func (s *Store) change() {
+	close(s.changed)
+	s.changed = make(chan struct{})
 }
 
 // view is the request as it stands now: time moves some states on by itself.
@@ -279,6 +296,7 @@ func (s *Store) add(d Device, l Level, offer Offer, reason Reason, until time.Ti
 		answered: make(chan struct{}),
 	}
 	s.requests[e.ID] = e
+	s.change()
 
 	return e.Request, true, nil
 }
@@ -420,6 +438,8 @@ func (s *Store) Decide(ctx context.Context, id RequestID, by Person, answer Deci
 		close(e.answered)
 	}
 
+	s.change()
+
 	return e.view(), nil
 }
 
@@ -512,6 +532,7 @@ func (s *Store) Close(ctx context.Context, d Device, l Level, by Person) error {
 
 	if e := s.find(d.ID, l); e != nil && e.State == StateOpen {
 		e.State, e.Until = StateEnded, time.Now()
+		s.change()
 	}
 
 	return nil
