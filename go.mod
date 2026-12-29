@@ -8,7 +8,7 @@ require (
 	github.com/go-viper/mapstructure/v2 v2.6.0
 	github.com/knadh/koanf/providers/env/v2 v2.0.2
 	github.com/knadh/koanf/v2 v2.4.1
-	github.com/kradalby/kra v0.0.0-20261229103556-413f62fc1ea9
+	github.com/kradalby/kra v0.0.0-20261229124413-fa994b26aa09
 	github.com/kradalby/tsnixcache v0.0.0-20261226135625-2e635ee367ff
 	github.com/peterbourgon/ff/v4 v4.0.0-beta.1
 	github.com/prometheus/client_golang v1.25.0
