@@ -39,7 +39,7 @@
       overlays.default = final: _: { tsjit = callApp final; };
       nixosModules.default = import ./nix/module.nix { inherit callApp; };
     }
-    // flake-utils.lib.eachSystem [ "x86_64-linux" "aarch64-linux" "aarch64-darwin" ] (
+    // flake-utils.lib.eachSystem [ "x86_64-linux" "aarch64-linux" ] (
       system:
       let
         pkgs = nixpkgs.legacyPackages.${system};
@@ -103,8 +103,6 @@
           );
           golangci-lint = kn.goLint c;
           formatting = kn.goFormat c;
-        }
-        // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           vm = pkgs.testers.runNixOSTest (
             import ./nix/tests/service.nix {
               module = self.nixosModules.default;
