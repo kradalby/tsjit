@@ -268,7 +268,11 @@ func (s *Store) Ask(ctx context.Context, d Device, l Level, reason Reason) (Requ
 		s.cfg.Log.ErrorContext(ctx, "notifying approvers", "request", r.ID, "err", err)
 	}
 
-	return r, nil
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	// Somebody may have answered while Discord was slow.
+	return s.requests[r.ID].answer()
 }
 
 // pending answers an ask from memory, if a request waits or was denied. If not,
@@ -293,7 +297,7 @@ func (s *Store) pending(d Device, l Level, a Attribute) (Request, *entry, error)
 	return Request{}, s.opened(d.ID, a), nil
 }
 
-// answer is what an ask gets for a request that waits or was denied.
+// answer is what an ask gets for this request.
 func (e *entry) answer() (Request, error) {
 	r := e.view()
 	if r.State == StateDenied {
@@ -320,6 +324,9 @@ func (s *Store) add(
 	e := s.opened(d.ID, offer.Attr)
 	if e != nil && e != before {
 		until, isOpen = e.Until, true
+	} else if before != nil && before.State != StateOpen {
+		// Closed since Tailscale was read.
+		isOpen = false
 	}
 
 	switch {
@@ -656,11 +663,11 @@ func (s *Store) Open(ctx context.Context, d Device) (map[Attribute]time.Time, er
 	return on, err
 }
 
-// end marks what opened an attribute as over. The caller holds mu.
+// end marks what opened an attribute as over. The caller holds mu, and calls
+// change.
 func (s *Store) end(d tailcfg.StableNodeID, a Attribute) {
 	if e := s.opened(d, a); e != nil {
 		e.State, e.Until = StateEnded, time.Now()
-		s.change()
 	}
 }
 

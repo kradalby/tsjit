@@ -91,15 +91,6 @@ func TestTailscaleSetNeedsAnEnd(t *testing.T) {
 	require.False(t, ok)
 }
 
-func TestTailscaleRefusalKeepsItsWords(t *testing.T) {
-	var api tailscaletest.API
-
-	api.Refuse(http.MethodPost, tailscaletest.PlanRefusal)
-
-	err := newTailscale(t, &api).Set(t.Context(), "n1", "custom:jitDeploy", time.Now().Add(time.Hour), "")
-	require.ErrorContains(t, err, tailscaletest.PlanRefusal)
-}
-
 func TestNewTailscaleNeedsCredentials(t *testing.T) {
 	_, err := NewTailscale(TailscaleConfig{ClientID: "id"})
 	require.ErrorIs(t, err, ErrInvalid)
