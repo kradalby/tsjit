@@ -1749,6 +1749,21 @@ func TestAtTheSameTime(t *testing.T) {
 				all        sync.WaitGroup
 			)
 
+			// Chance rarely takes a right from somebody whose answer waits for
+			// another one to finish.
+			script := len(operations) > 2 && rapid.Bool().Draw(rt, "script")
+			fresh := script && w.state == access.StateEnded
+
+			if fresh {
+				// Or approves what one ask made while another ask still reads.
+				operations[0], operations[1] = operation{kind: "ask"}, operation{kind: "ask"}
+				operations[2] = operation{kind: "approve new", person: 4}
+			} else if script {
+				operations[0] = operation{kind: rapid.SampledFrom([]string{"close", "approve"}).Draw(rt, "slow"), person: 3}
+				operations[1] = operation{kind: rapid.SampledFrom([]string{"approve", "close", "deny"}).Draw(rt, "queued"), person: 4}
+				operations[2] = operation{kind: "take right", person: 4}
+			}
+
 			for i := range operations {
 				o := &operations[i]
 				start := drawMoment(rt, "start") / 2
