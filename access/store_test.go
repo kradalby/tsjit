@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/netip"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -476,6 +477,30 @@ func TestWait(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, StateOpen, got.State)
 		require.Equal(t, 50*time.Second, time.Since(start))
+	})
+}
+
+// An answer that comes just when a wait starts must not get lost. Only chance
+// hits that moment, so this tries often.
+func TestWaitWhileSomebodyAnswers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+
+		for range 1000 {
+			f := newFixture(t)
+			r := f.ask(t)
+
+			var all sync.WaitGroup
+			for range maxWaits {
+				all.Go(func() { _, _ = f.Wait(t.Context(), box, r.ID, MaxDuration) })
+			}
+
+			_, err := f.Decide(t.Context(), r.ID, ada, Deny{})
+			require.NoError(t, err)
+			all.Wait()
+		}
+
+		require.Zero(t, time.Since(start))
 	})
 }
 
