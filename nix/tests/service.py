@@ -104,7 +104,7 @@ with subtest("ask, wait, approve"):
     person.succeed(f"curl -sN --max-time 60 {page}{path}/events >/tmp/events 2>&1 &")
     person.wait_until_succeeds("grep 'asks for' /tmp/events", timeout=20)
     # The form says which offer the person saw.
-    offer = re.search('name="offer"[^>]*value="([^"]+)"', body)[1]
+    offer = re.findall('name="offer"[^>]*value="([^"]+)"', body)[0]
     expect(303, call(person, page + path, "-d", "for=30m", "-d", f"offer={offer}"))
     person.wait_until_succeeds("grep 'Approved by alice' /tmp/events", timeout=20)
     agent.wait_until_succeeds("grep '\"state\":\"open\"' /tmp/answer", timeout=20)
