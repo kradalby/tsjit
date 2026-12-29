@@ -522,6 +522,7 @@ func TestBadForms(t *testing.T) {
 		"both":           {"answer": {"deny"}, "for": {"30m"}},
 		"bad time":       {"for": {"forever"}},
 		"no such button": {"for": {"8h"}, "offer": halfHour["offer"]},
+		"too much":       {"for": {"30m"}, "offer": halfHour["offer"], "more": {strings.Repeat("x", maxForm)}},
 	} {
 		require.Equal(t, http.StatusBadRequest, f.post(t, phone, path, form).Code, name)
 	}
@@ -702,6 +703,9 @@ func TestCloseAfterTheLevelWasRenamed(t *testing.T) {
 	require.Contains(t, f.get(t, phone, path).Body.String(), "is over")
 }
 
+// writeTimeout is what the server gives an answer. A stream outlives it.
+const writeTimeout = 100 * time.Millisecond
+
 // event is one message of a stream.
 type event struct{ id, data string }
 
@@ -713,10 +717,12 @@ func (f *fixture) listen(t testing.TB, path string, headers ...string) (string, 
 	connect := regexp.MustCompile(`hx-sse:connect="([^"]+)"`).FindStringSubmatch(f.get(t, phone, path).Body.String())
 	require.Len(t, connect, 2)
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.RemoteAddr = phone
 		f.ServeHTTP(w, r)
 	}))
+	srv.Config.WriteTimeout = writeTimeout
+	srv.Start()
 	t.Cleanup(srv.Close)
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -798,6 +804,16 @@ func TestRequestStream(t *testing.T) {
 	// The browser connects again with the page it has.
 	_, again := f.listen(t, path, "Last-Event-ID", "old")
 	require.Equal(t, e, next(t, again))
+}
+
+func TestStreamOutlivesTheWriteTimeout(t *testing.T) {
+	f := newFixture(t)
+	path := f.ask(t, "Deploy the page")
+	_, events := f.listen(t, path)
+
+	<-time.After(2 * writeTimeout)
+	require.Equal(t, http.StatusSeeOther, f.post(t, tablet, path, deny).Code)
+	require.Contains(t, next(t, events).data, "Denied by Grace")
 }
 
 func TestIndexStream(t *testing.T) {
