@@ -1601,6 +1601,12 @@ func (m *model) check(t *rapid.T) {
 			if left := w.asked.left(); w.until.Before(left) {
 				m.reached["patience ended first"]++
 				state = access.StateWaiting
+			} else if w.until.Equal(left) && left.Equal(w.asked.answered) && strings.Contains(w.body, `"state":"waiting"`) {
+				// An approval and its undo that both hang take exactly the
+				// shortest patience. If the request ran out in between, the
+				// wait may tell either state.
+				m.reached["patience ended with the answer"]++
+				state = access.StateWaiting
 			}
 
 			m.reached["waited"]++
