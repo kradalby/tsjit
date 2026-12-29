@@ -83,9 +83,36 @@ func (l *login) HTTPClient(orig *http.Client, baseURL string) *http.Client {
 	l.TokenURL = baseURL + "/api/v2/oauth/token"
 
 	c := l.Client(context.WithValue(context.Background(), oauth2.HTTPClient, &http.Client{Timeout: loginTimeout}))
-	c.Timeout = orig.Timeout
 
-	return c
+	return &http.Client{Transport: impatient{c.Transport}, Timeout: orig.Timeout}
+}
+
+// impatient returns when the caller's time is up. oauth2 lets a caller wait for
+// the logins of all others first.
+type impatient struct{ http.RoundTripper }
+
+// RoundTrip implements http.RoundTripper. A request that is left behind does
+// nothing any more: once it has its login, its context is over.
+func (t impatient) RoundTrip(r *http.Request) (*http.Response, error) {
+	var (
+		resp *http.Response
+		err  error
+	)
+
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+
+		resp, err = t.RoundTripper.RoundTrip(r)
+	}()
+
+	select {
+	case <-done:
+		return resp, err
+	case <-r.Context().Done():
+		return nil, r.Context().Err()
+	}
 }
 
 // Set implements Attributes.

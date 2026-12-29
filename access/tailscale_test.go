@@ -1,8 +1,8 @@
 package access
 
 import (
+	"context"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -68,16 +68,11 @@ func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f
 // A device that left the tailnet must not look like an error for as long as it
 // had access.
 func TestTailscaleGetWithoutTheDevice(t *testing.T) {
-	ts, err := NewTailscale(TailscaleConfig{HTTP: &http.Client{Transport: roundTrip(func(*http.Request) (*http.Response, error) {
-		w := httptest.NewRecorder()
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = w.WriteString(`{"message":"not found"}`)
+	var api tailscaletest.API
 
-		return w.Result(), nil
-	})}})
-	require.NoError(t, err)
+	api.Leave("n1")
 
-	got, err := ts.Get(t.Context(), "n1")
+	got, err := newTailscale(t, &api).Get(t.Context(), "n1")
 	require.NoError(t, err)
 	require.Empty(t, got)
 }
@@ -111,14 +106,20 @@ func TestNewTailscaleNeedsCredentials(t *testing.T) {
 	require.Error(t, err)
 }
 
+// transport takes the place of the network.
+func transport(t *testing.T, f roundTrip) {
+	t.Helper()
+
+	was := http.DefaultTransport
+	http.DefaultTransport = f
+
+	t.Cleanup(func() { http.DefaultTransport = was })
+}
+
 // The login has no caller whose time could run out. If it hangs, all answers
 // wait behind this one, and so does "Close now".
 func TestTailscaleLoginDoesNotHang(t *testing.T) {
-	was := http.DefaultTransport
-
-	defer func() { http.DefaultTransport = was }()
-
-	http.DefaultTransport = roundTrip(func(r *http.Request) (*http.Response, error) {
+	transport(t, func(r *http.Request) (*http.Response, error) {
 		<-r.Context().Done()
 
 		return nil, r.Context().Err()
@@ -132,5 +133,41 @@ func TestTailscaleLoginDoesNotHang(t *testing.T) {
 
 		require.Error(t, ts.Delete(t.Context(), "n1", "custom:jitDeploy"))
 		require.LessOrEqual(t, time.Since(start), apiTimeout)
+	})
+}
+
+// Who waits for the login of somebody else can give up. Nothing is set after
+// that.
+func TestTailscaleCallerGivesUpOnTheLogin(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var api tailscaletest.API
+
+		login := make(chan struct{})
+
+		transport(t, func(r *http.Request) (*http.Response, error) {
+			if strings.HasSuffix(r.URL.Path, "/oauth/token") {
+				<-login
+			}
+
+			return api.RoundTrip(r)
+		})
+
+		ts, err := NewTailscale(TailscaleConfig{ClientID: "id", ClientSecret: "secret"})
+		require.NoError(t, err)
+
+		go func() { _, _ = ts.Get(t.Context(), "n1") }()
+
+		synctest.Wait()
+
+		// Not a timeout: the bubble's clock stops while oauth2 holds its mutex.
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		require.ErrorIs(t, ts.Set(ctx, "n1", "custom:jitDeploy", time.Now().Add(time.Hour), ""), context.Canceled)
+
+		close(login)
+		synctest.Wait()
+
+		_, isOn := api.Attribute("n1", "custom:jitDeploy")
+		require.False(t, isOn)
 	})
 }
