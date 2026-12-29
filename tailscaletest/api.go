@@ -32,6 +32,7 @@ type API struct {
 	lose    map[string]bool
 	forget  bool
 	endless bool
+	late    time.Duration
 	linger  time.Duration
 	gone    map[tailcfg.StableNodeID]bool
 }
@@ -75,6 +76,14 @@ func (a *API) Endless(on bool) {
 	defer a.mu.Unlock()
 
 	a.endless = on
+}
+
+// Late makes the API store a later end than it was given.
+func (a *API) Late(by time.Duration) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	a.late = by
 }
 
 // Linger makes the API remove attributes only some time after their end, as
@@ -208,6 +217,7 @@ func (a *API) attributes(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		attr.Expiry = attr.Expiry.Add(a.late)
 		if a.endless {
 			attr.Expiry = time.Time{}
 		}

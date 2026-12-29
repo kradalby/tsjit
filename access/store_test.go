@@ -338,6 +338,10 @@ func TestApproveFails(t *testing.T) {
 			breakIt: func(a *tailscaletest.API) { a.Endless(true) },
 			says:    "wrong end time",
 		},
+		"set with a later end": {
+			breakIt: func(a *tailscaletest.API) { a.Late(2 * time.Hour) },
+			says:    "wrong end time",
+		},
 		"cannot be read back or removed": {
 			breakIt: func(a *tailscaletest.API) {
 				a.Refuse(http.MethodGet, "down")
