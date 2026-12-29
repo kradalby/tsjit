@@ -21,6 +21,7 @@ var (
 	box    = Device{ID: "nBox", Name: "box", Addr: netip.MustParseAddr("100.64.0.1")}
 	ada    = Person{ID: 1, Name: "Ada", Node: "nPhone"}
 	grace  = Person{ID: 2, Name: "Grace", Node: "nTablet"}
+	eve    = Person{ID: 3, Name: "Eve", Node: "nOther"} // may answer nothing
 	deploy = Offer{Attr: "custom:jitDeploy", Opens: "Root on web", Max: Duration(2 * time.Hour)}
 	half   = Approve{For: Duration(30 * time.Minute), Offer: deploy.Digest()}
 )
@@ -37,7 +38,13 @@ func (p policyFake) Offer(_ context.Context, _ Device, l Level) (Offer, error) {
 	return o, nil
 }
 
-func (p policyFake) MayAnswer(context.Context, Person, Level) error { return nil }
+func (p policyFake) MayAnswer(_ context.Context, by Person, _ Level) error {
+	if by.ID == eve.ID {
+		return ErrNotAllowed
+	}
+
+	return nil
+}
 
 type fixture struct {
 	*Store
@@ -501,6 +508,40 @@ func TestClose(t *testing.T) {
 
 	// Closing twice is fine.
 	require.NoError(t, f.Close(t.Context(), box, "deploy", deploy.Attr, grace))
+}
+
+func TestCloseWithoutTheRight(t *testing.T) {
+	f := newFixture(t)
+	r := f.ask(t)
+
+	_, err := f.Decide(t.Context(), r.ID, ada, half)
+	require.NoError(t, err)
+
+	require.ErrorIs(t, f.Close(t.Context(), box, "deploy", deploy.Attr, eve), ErrNotAllowed)
+	require.True(t, f.isSet())
+}
+
+// impatientRights reads the policy only while its caller is there.
+type impatientRights struct{ Rights }
+
+func (r impatientRights) MayAnswer(ctx context.Context, by Person, l Level) error {
+	return errors.Join(ctx.Err(), r.Rights.MayAnswer(ctx, by, l))
+}
+
+// Like an approval: the phone may go to sleep right after the tap.
+func TestCloseOutlivesItsRequest(t *testing.T) {
+	f := newFixture(t)
+	r := f.ask(t)
+
+	_, err := f.Decide(t.Context(), r.ID, ada, half)
+	require.NoError(t, err)
+
+	f.cfg.Rights = impatientRights{f.cfg.Rights}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	require.NoError(t, f.Close(ctx, box, "deploy", deploy.Attr, ada))
+	require.False(t, f.isSet())
 }
 
 // Every change that a page shows must wake it.
