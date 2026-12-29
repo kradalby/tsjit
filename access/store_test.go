@@ -621,6 +621,29 @@ func TestAskAfterTheAttributeChanged(t *testing.T) {
 	require.True(t, f.isSet())
 }
 
+// Two requests can wait for one attribute, if the policy moved it from one level
+// to another between them. Only the last approval says what opened it.
+func TestApproveTakesTheAttributeOver(t *testing.T) {
+	f := newFixture(t)
+	first := f.ask(t)
+
+	delete(f.policy, "deploy")
+	f.policy["critical"] = deploy
+
+	second, err := f.Ask(t.Context(), box, "critical", "Reboot")
+	require.NoError(t, err)
+	_, err = f.Decide(t.Context(), second.ID, ada, half)
+	require.NoError(t, err)
+
+	f.policy["deploy"] = deploy
+	_, err = f.Decide(t.Context(), first.ID, ada, half)
+	require.NoError(t, err)
+
+	opened := f.Opened()
+	require.Len(t, opened, 1)
+	require.Equal(t, first.ID, opened[0].ID)
+}
+
 // Someone removed the attribute in the admin console.
 func TestAskAfterAccessWasRemovedElsewhere(t *testing.T) {
 	f := newFixture(t)
