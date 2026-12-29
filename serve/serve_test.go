@@ -42,7 +42,9 @@ const (
 	refresh = 15 * time.Second
 	// reread is how old an open list can be after something happened outside of
 	// tsjit, with the time that a hung read takes.
-	reread = 5*time.Minute + refresh + 10*time.Second
+	reread = 5*time.Minute + refresh + hold
+	// hold is how long the list may wait for Tailscale.
+	hold = 10 * time.Second
 )
 
 var (
@@ -137,8 +139,8 @@ type watch struct {
 	// shows is the part of the page that the stream replaces.
 	shows string
 	leave context.CancelFunc
-	// lost means that the person had no right to it at some time.
-	lost bool
+	// lost is when the person last lost the right to it, if ever.
+	lost time.Time
 }
 
 // waiter is a call that waits for an answer.
@@ -155,7 +157,9 @@ type sink struct {
 	mu     sync.Mutex
 	header http.Header
 	buf    bytes.Buffer
-	ended  bool
+	// last is when something last came.
+	last  time.Time
+	ended bool
 }
 
 func (s *sink) Header() http.Header { return s.header }
@@ -165,6 +169,8 @@ func (s *sink) Flush()              {}
 func (s *sink) Write(b []byte) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	s.last = time.Now()
 
 	return s.buf.Write(b)
 }
@@ -176,14 +182,14 @@ func (s *sink) end() {
 	s.ended = true
 }
 
-// take returns what came since the last time, and whether that was all.
-func (s *sink) take() (string, bool) {
+// take returns what came since the last time, when, and whether that was all.
+func (s *sink) take() (string, time.Time, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	defer s.buf.Reset()
 
-	return s.buf.String(), s.ended
+	return s.buf.String(), s.last, s.ended
 }
 
 // model drives the real handlers and says what they must do. It knows the
@@ -548,13 +554,20 @@ func (m *model) set(device int, r rights, values []tailcfg.RawMessage) {
 		r = rights{}
 	}
 
+	could := map[*watch]bool{}
+	for _, w := range m.watches {
+		could[w] = m.mayLookAt(w.person, w.asked)
+	}
+
 	m.rights[device], m.stale = r, true
 	m.tailnet.Update(func(n *tailscaletest.Tailnet) {
 		n.Peers[device].Caps = tailcfg.PeerCapMap{policy.Cap: values}
 	})
 
 	for _, w := range m.watches {
-		w.lost = w.lost || !m.mayLookAt(w.person, w.asked)
+		if could[w] && !m.mayLookAt(w.person, w.asked) {
+			w.lost = time.Now()
+		}
 	}
 }
 
@@ -1234,6 +1247,9 @@ func (m *model) watchOpen(t *rapid.T) {
 	m.repairTailscale(t)
 	m.follow(t, &watch{person: person, path: "/", open: true, outside: m.outside, sink: &sink{header: http.Header{}}}, "/events")
 
+	// The stream reads the list before anything ends.
+	m.hear(t)
+
 	if len(m.watches) == 0 {
 		return
 	}
@@ -1352,11 +1368,14 @@ func (m *model) hear(t *rapid.T) {
 	synctest.Wait()
 
 	m.watches = slices.DeleteFunc(m.watches, func(w *watch) bool {
-		text, ended := w.sink.take()
+		text, last, ended := w.sink.take()
 		if news := events(text); len(news) > 0 {
 			m.reached["heard"]++
 
-			require.True(t, m.mayLookAt(w.person, w.asked), "%s heard of it without a right", m.tailnet.Peers[w.person].Name)
+			// A list of what is open that Tailscale held up may still come.
+			lists := !slices.ContainsFunc(news, func(s string) bool { return !strings.Contains(s, `id="open"`) })
+			late := lists && !w.lost.IsZero() && !last.After(w.lost.Add(hold))
+			require.True(t, late || m.mayLookAt(w.person, w.asked), "%s heard of it without a right", m.tailnet.Peers[w.person].Name)
 
 			if news = slices.DeleteFunc(news, w.ignores); len(news) > 0 {
 				w.shows = ordered(news[len(news)-1])
@@ -1367,7 +1386,7 @@ func (m *model) hear(t *rapid.T) {
 		if ended {
 			m.reached["stream ended"]++
 
-			require.True(t, w.lost, "a stream ended")
+			require.False(t, w.lost.IsZero(), "a stream ended")
 		}
 
 		return ended
