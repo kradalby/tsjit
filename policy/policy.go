@@ -43,6 +43,11 @@ func Parse(caps tailcfg.PeerCapMap) (Grant, error) {
 			return Grant{}, fmt.Errorf("%w: null", ErrMalformed)
 		}
 
+		// The JSON package takes null for a level without checking it.
+		if slices.Contains(g.Approve, "") {
+			return Grant{}, fmt.Errorf("%w: level null", ErrMalformed)
+		}
+
 		for level, offer := range g.Request {
 			if err := offer.Check(); err != nil {
 				return Grant{}, fmt.Errorf("%w: %s: %w", ErrMalformed, level, err)
