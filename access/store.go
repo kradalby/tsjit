@@ -505,6 +505,11 @@ func (s *Store) reoffer(id RequestID, offer Offer) Request {
 	return e.view()
 }
 
+// Stop returns when no answer is on its way to Tailscale, and lets none start
+// after that. The process must not end before: an answer that opened access
+// still has to confirm or undo it.
+func (s *Store) Stop() { s.answering <- struct{}{} }
+
 // open sets the attribute and trusts it only after reading it back.
 func (s *Store) open(ctx context.Context, r Request, until time.Time, by Person) error {
 	err := s.cfg.Attributes.Set(ctx, r.Device.ID, r.Offer.Attr, until, by.Name+": "+string(r.Reason))

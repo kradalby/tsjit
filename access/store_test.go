@@ -676,3 +676,20 @@ func TestAskTellsTheEndThatTailscaleHas(t *testing.T) {
 	require.Equal(t, StateOpen, again.State)
 	require.True(t, again.Until.Equal(end), "%s, not %s", again.Until, end)
 }
+
+// The process ends after Stop, and an undo must not get lost with it.
+func TestStopWaitsForTheUndo(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		r := f.ask(t)
+		f.api.Lose(http.MethodPost, true)
+
+		go func() { _, _ = f.Decide(t.Context(), r.ID, ada, half) }()
+
+		synctest.Wait()
+		require.True(t, f.isSet())
+
+		f.Stop()
+		require.False(t, f.isSet())
+	})
+}

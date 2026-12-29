@@ -102,7 +102,12 @@ func Run(ctx context.Context, cfg *config.Config, reg prometheus.Registerer, log
 
 	k.HandleTSOnly("/", h.Page)
 
-	if err := k.ListenAndServe(ctx); err != nil {
+	err = k.ListenAndServe(ctx)
+
+	// The server gives open connections a few seconds. An answer may need more.
+	store.Stop()
+
+	if err != nil {
 		return fmt.Errorf("serving: %w", err)
 	}
 

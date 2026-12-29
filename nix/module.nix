@@ -109,8 +109,9 @@ in
         Restart = "always";
         RestartSec = 5;
         KillMode = "mixed";
-        # An answer that is on its way to Tailscale gets to finish.
-        TimeoutStopSec = 45;
+        # An answer that is on its way to Tailscale gets to finish, and to undo
+        # what it opened.
+        TimeoutStopSec = 75;
 
         AmbientCapabilities = "";
         CapabilityBoundingSet = "";
