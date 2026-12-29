@@ -693,3 +693,20 @@ func TestStopWaitsForTheUndo(t *testing.T) {
 		require.False(t, f.isSet())
 	})
 }
+
+// The policy is read by address, so a request with an old one takes no approval.
+func TestAskAgainFromAnotherAddress(t *testing.T) {
+	f := newFixture(t)
+	r := f.ask(t)
+
+	moved := box
+	moved.Addr = netip.MustParseAddr("100.64.0.9")
+
+	again, err := f.Ask(t.Context(), moved, "deploy", "Deploy the page")
+	require.NoError(t, err)
+	require.Equal(t, r.ID, again.ID)
+
+	got, err := f.Get(r.ID)
+	require.NoError(t, err)
+	require.Equal(t, moved, got.Device)
+}
