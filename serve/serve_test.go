@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -69,6 +71,8 @@ type asked struct {
 	state  access.State
 	until  time.Time
 	by     tailcfg.UserID
+	// addr is the one that the device last asked from.
+	addr string
 	// offer is what the page shows, and for an open request what it opened.
 	offer access.Offer
 }
@@ -184,7 +188,11 @@ type model struct {
 	stale bool
 	seen  time.Time
 
+	// line is how the running tsjit reaches Tailscale.
+	line *line
+
 	mute     bool
+	moves    int
 	notified int
 	reached  map[string]int
 }
@@ -232,7 +240,9 @@ func (m *model) start(t require.TestingT) {
 	reader, err := policy.NewReader(m.tailnet, log)
 	require.NoError(t, err)
 
-	attributes, err := access.NewTailscale(access.TailscaleConfig{HTTP: &http.Client{Transport: slow{m.tail}}})
+	m.line = &line{to: slow{m.tail}}
+
+	attributes, err := access.NewTailscale(access.TailscaleConfig{HTTP: &http.Client{Transport: m.line}})
 	require.NoError(t, err)
 
 	store, err := access.New(access.Config{
@@ -530,6 +540,7 @@ func (m *model) ask(t *rapid.T) {
 
 	switch {
 	case live != nil && live.state == access.StateDenied:
+		live.addr = m.tailnet.Peers[device].Addr
 		m.reached["asked after a denial"]++
 
 		require.Equal(t, http.StatusConflict, status, body)
@@ -547,6 +558,8 @@ func (m *model) ask(t *rapid.T) {
 	require.NoError(t, json.Unmarshal([]byte(body), &got))
 
 	if live != nil {
+		live.addr = m.tailnet.Peers[device].Addr
+
 		require.Equal(t, live.id, got.ID, "one request at a time")
 		require.Equal(t, before, m.notified)
 
@@ -568,6 +581,7 @@ func (m *model) ask(t *rapid.T) {
 	m.endOpen(p)
 	m.asked = append(m.asked, &asked{
 		device: device, level: level, id: got.ID, reason: clean(reason), state: got.State, offer: offer, until: got.Until,
+		addr: m.tailnet.Peers[device].Addr,
 	})
 	require.WithinDuration(t, time.Now().Add(12*time.Hour), got.Until, time.Second)
 }
@@ -681,7 +695,8 @@ func (m *model) approve(t *rapid.T) { //nolint:gocyclo // one case per rule
 	changedMind := a.denied() && a.by == user
 	button := access.Duration(length) <= offer.Max && slices.Contains([]time.Duration{30 * time.Minute, 2 * time.Hour, 8 * time.Hour}, length) ||
 		length == 20*time.Minute && access.Duration(length) == offer.Max
-	might := m.mayAnswer(person, a.level) && person != a.device && offered && (sameMind || changedMind)
+	might := m.mayAnswer(person, a.level) && person != a.device && offered && (sameMind || changedMind) &&
+		a.addr == m.tailnet.Peers[a.device].Addr
 	same := hasSeen && saw.Attr == offer.Attr && saw.Opens == offer.Opens
 	p := place{a.device, offer.Attr}
 	start := time.Now()
@@ -1274,7 +1289,7 @@ func (m *model) check(t *rapid.T) {
 		attr, on := m.isOn(p)
 		end, approved := m.approved[p]
 
-		if approved && !time.Now().Before(end) {
+		if approved && !end.IsZero() && !time.Now().Before(end) {
 			delete(m.approved, p)
 
 			approved = false
@@ -1407,6 +1422,9 @@ func TestNothingOpensWithoutARight(t *testing.T) {
 				"deny":         m.deny,
 				"close":        m.close,
 				"remove":       m.remove,
+				"by hand":      m.setByHand,
+				"crash":        m.crash,
+				"move":         m.move,
 				"index":        m.index,
 				"look":         m.look,
 				"levels":       m.levelsNow,
@@ -1431,6 +1449,205 @@ func TestNothingOpensWithoutARight(t *testing.T) {
 	})
 
 	t.Log("reached:", reached)
+}
+
+// line carries the calls of one tsjit to Tailscale, until that tsjit crashes.
+type line struct {
+	to http.RoundTripper
+
+	mu sync.Mutex
+	// crashes means that tsjit ends when left is used up. Each call uses one
+	// before Tailscale has it, and one after.
+	crashes bool
+	left    int
+	// late keeps the call that was on its way at the end.
+	late   bool
+	onWay  *http.Request
+	isDead bool
+	// calls are the ones that Tailscale did after crashes was set.
+	calls []string
+}
+
+var errCrashed = errors.New("this tsjit is no more")
+
+// step uses up one step. It reports whether tsjit ends here, or has ended.
+func (l *line) step() (bool, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	ends := l.crashes && l.left == 0
+	l.isDead = l.isDead || ends
+	l.left--
+
+	return ends, l.isDead
+}
+
+func (l *line) RoundTrip(r *http.Request) (*http.Response, error) {
+	if ends, isDead := l.step(); isDead {
+		if ends && l.late {
+			b, err := io.ReadAll(r.Body)
+			if err != nil {
+				return nil, err
+			}
+
+			l.onWay = r.Clone(context.Background())
+			l.onWay.Body = io.NopCloser(bytes.NewReader(b))
+		}
+
+		return nil, errCrashed
+	}
+
+	resp, err := l.to.RoundTrip(r)
+
+	if l.crashes {
+		l.calls = append(l.calls, r.Method)
+	}
+
+	if _, isDead := l.step(); isDead {
+		return nil, errCrashed
+	}
+
+	return resp, err
+}
+
+// crash ends tsjit at some point of an approval or a close. What Tailscale has
+// then is what a person chose, or what it was before.
+func (m *model) crash(t *rapid.T) {
+	closes := rapid.IntRange(0, 2).Draw(t, "in a close") == 0
+
+	var (
+		p      place
+		length time.Duration
+		run    func()
+		// works means that the first call does it all.
+		works = !slices.Contains(slices.Collect(maps.Values(m.broken)), true)
+	)
+
+	if closes {
+		var open bool
+		if p, open = drawOpen(t, m); !open {
+			t.Skip("nothing is open")
+		}
+
+		level, ok := m.levelOf(p)
+		person := drawAnswerer(t, m, level)
+
+		if !ok || !m.mayAnswer(person, level) {
+			t.Skip("nobody closes this")
+		}
+
+		for _, attr := range attrs {
+			if l, _ := m.levelOf(place{p.device, attr}); attr != p.attr && l == level {
+				works = false
+			}
+		}
+
+		run = func() {
+			m.post(person, "/close", url.Values{"device": {string(m.tailnet.Peers[p.device].ID)}, "level": {string(level)}})
+		}
+	} else {
+		a := drawAsked(t, m)
+		person := drawAnswerer(t, m, a.level)
+		offer, offered := m.rights[a.device].request[a.level]
+
+		if a.now() != access.StateWaiting || !offered || !m.mayAnswer(person, a.level) || person == a.device || a.addr != m.tailnet.Peers[a.device].Addr {
+			t.Skip("nobody approves this")
+		}
+
+		p = place{a.device, offer.Attr}
+		length = min(30*time.Minute, time.Duration(offer.Max))
+
+		run = func() {
+			m.post(person, "/r/"+string(a.id), url.Values{"for": {length.String()}, "offer": {offer.Digest()}})
+		}
+	}
+
+	was, wasOn := m.isOn(p)
+	start := time.Now()
+	l := m.line
+	l.left, l.late, l.crashes = rapid.IntRange(0, 7).Draw(t, "crashes after"), rapid.Bool().Draw(t, "late"), true
+
+	run()
+
+	attr, on := m.isOn(p)
+	// What Tailscale has, if anything, must be one of these two.
+	chosen := func(attr tailscaletest.Attribute) bool {
+		return attr == was && wasOn || !closes && (m.broken["endless"] && attr.Expiry.IsZero() ||
+			!attr.Expiry.After(start.Add(length)) && attr.Expiry.After(start.Add(length-2*time.Second)))
+	}
+
+	require.True(t, !on || chosen(attr), "a crash left what nobody chose: %+v", attr)
+
+	if works && len(l.calls) > 0 {
+		require.Equal(t, !closes, on, "one call is all it takes: %v", l.calls)
+	}
+
+	m.reached[fmt.Sprintf("crashed after %v late=%t on=%t", l.calls, l.onWay != nil, on)]++
+	m.start(t)
+	m.took(p)
+
+	if l.onWay != nil {
+		m.arrive(t, p, l.onWay, chosen)
+	}
+}
+
+// arrive has Tailscale do a call of a tsjit that is gone, now or after somebody
+// asked the new one.
+func (m *model) arrive(t *rapid.T, p place, call *http.Request, chosen func(tailscaletest.Attribute) bool) {
+	if rapid.Bool().Draw(t, "somebody asks first") {
+		m.ask(t)
+	}
+
+	pass(t, time.Second, 60)
+	m.tail.ServeHTTP(httptest.NewRecorder(), call)
+
+	if attr, on := m.isOn(p); on {
+		require.True(t, chosen(attr), "a late call left what nobody chose: %+v", attr)
+	}
+
+	m.took(p)
+}
+
+// took makes what Tailscale has the truth, after a crash.
+func (m *model) took(p place) {
+	delete(m.approved, p)
+
+	if attr, on := m.isOn(p); on {
+		m.approved[p] = attr.Expiry
+	}
+}
+
+// setByHand sets an attribute in the admin console, also without an end.
+func (m *model) setByHand(t *rapid.T) {
+	p, _ := drawOpen(t, m)
+	attr := tailscaletest.Attribute{Value: true}
+
+	if rapid.Bool().Draw(t, "with an end") {
+		attr.Expiry = time.Now().Add(time.Duration(rapid.IntRange(1, 12*60).Draw(t, "minutes")) * time.Minute)
+	}
+
+	m.reached["set by hand"]++
+	m.tail.Set(m.tailnet.Peers[p.device].ID, string(p.attr), attr)
+	m.approved[p] = attr.Expiry
+	delete(m.suspect, p)
+}
+
+// move gives a device another address, or swaps it with another device.
+func (m *model) move(t *rapid.T) {
+	device, other := drawDevice(t, m), drawDevice(t, m)
+
+	m.tailnet.Update(func(n *tailscaletest.Tailnet) {
+		if a, b := &n.Peers[device], &n.Peers[other]; device != other {
+			a.Addr, b.Addr = b.Addr, a.Addr
+		} else {
+			m.moves++
+			a.Addr = fmt.Sprintf("100.64.1.%d", m.moves)
+		}
+	})
+
+	// The browser has to connect again.
+	m.leave()
+	m.reached["moved"]++
 }
 
 type delaysKey struct{}
