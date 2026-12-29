@@ -1,0 +1,32 @@
+package page
+
+import (
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/kradalby/tsjit/access"
+)
+
+func TestSpoken(t *testing.T) {
+	for d, want := range map[time.Duration]string{
+		30 * time.Minute: "30 min",
+		time.Hour:        "1 hour",
+		2 * time.Hour:    "2 hours",
+		90 * time.Minute: "90 min",
+	} {
+		require.Equal(t, want, spoken(access.Duration(d)))
+	}
+}
+
+func TestLeft(t *testing.T) {
+	for d, want := range map[time.Duration]string{
+		-time.Minute:                    "0 min",
+		29*time.Minute + 40*time.Second: "30 min",
+		119 * time.Minute:               "119 min",
+		150 * time.Minute:               "2.5 hours",
+	} {
+		require.Equal(t, want, left(d))
+	}
+}
