@@ -376,6 +376,9 @@ func TestOwnRequest(t *testing.T) {
 	body = f.get(t, tablet, path).Body.String()
 	require.Contains(t, body, "<button")
 	require.NotContains(t, body, "on another device")
+
+	require.Equal(t, http.StatusSeeOther, f.post(t, tablet, path, halfHour).Code)
+	require.NotContains(t, f.get(t, phone, path).Body.String(), "on another device")
 }
 
 func TestOldPage(t *testing.T) {

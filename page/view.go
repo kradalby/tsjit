@@ -146,14 +146,16 @@ func requestNode(r access.Request, c policy.Caller) elem.Node {
 		verb = "asks for"
 	}
 
-	own := r.Device.ID == c.Device.ID
-	canAnswer := (r.State == access.StateWaiting || mine) && !own
+	canAnswer := r.State == access.StateWaiting || mine
 
 	var scope elem.Node = elem.None()
-	if own {
-		scope = elem.P(nil, elem.Text("This device asked, so only a person on another device can answer."))
-	} else if canAnswer {
+	if canAnswer {
 		scope = elem.P(nil, elem.Text("This opens all of it, for every agent on "+r.Device.Name+", until the time is up."))
+	}
+
+	if canAnswer && r.Device.ID == c.Device.ID {
+		canAnswer = false
+		scope = elem.P(nil, elem.Text("This device asks, so only a person on another device can answer."))
 	}
 
 	class := "state"
