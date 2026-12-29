@@ -126,7 +126,11 @@ func (f *fixture) isSet() bool {
 func (f *fixture) get(t testing.TB, from, path string) *httptest.ResponseRecorder {
 	t.Helper()
 
-	return f.do(t, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+host+path, nil), from)
+	// A stream that must not start would go on.
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+
+	return f.do(t, httptest.NewRequestWithContext(ctx, http.MethodGet, "https://"+host+path, nil), from)
 }
 
 func (f *fixture) post(t testing.TB, from, path string, form url.Values, headers ...string) *httptest.ResponseRecorder {

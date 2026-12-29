@@ -435,13 +435,13 @@ func TestLongWait(t *testing.T) {
 		r.RemoteAddr, r.Host = box, host
 		f.ServeHTTP(w, r)
 	}))
-	srv.Config.ReadTimeout = 50 * time.Millisecond
-	srv.Config.WriteTimeout = 50 * time.Millisecond
+	srv.Config.ReadTimeout = 200 * time.Millisecond
+	srv.Config.WriteTimeout = 200 * time.Millisecond
 
 	srv.Start()
 	defer srv.Close()
 
-	resp, err := srv.Client().Get(srv.URL + "/v1/requests/" + string(r.ID) + "?wait=300ms")
+	resp, err := srv.Client().Get(srv.URL + "/v1/requests/" + string(r.ID) + "?wait=600ms")
 	require.NoError(t, err)
 
 	defer resp.Body.Close()

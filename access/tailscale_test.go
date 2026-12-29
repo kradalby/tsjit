@@ -55,6 +55,8 @@ func TestTailscaleGetFilters(t *testing.T) {
 	api.Set("n1", "custom:other", tailscaletest.Attribute{Value: true})
 	api.Set("n1", "custom:jitOff", tailscaletest.Attribute{Value: false})
 	api.Set("n1", "custom:jitEndless", tailscaletest.Attribute{Value: true})
+	api.Linger(time.Hour)
+	api.Set("n1", "custom:jitEnded", tailscaletest.Attribute{Value: true, Expiry: time.Now()})
 
 	got, err := newTailscale(t, &api).Get(t.Context(), "n1")
 	require.NoError(t, err)

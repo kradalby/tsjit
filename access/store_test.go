@@ -351,7 +351,7 @@ func TestApproveFails(t *testing.T) {
 			says:    "wrong end time",
 		},
 		"set with a later end": {
-			breakIt: func(a *tailscaletest.API) { a.Late(2 * time.Hour) },
+			breakIt: func(a *tailscaletest.API) { a.Late(time.Minute + time.Second) },
 			says:    "wrong end time",
 		},
 		"cannot be read back or removed": {
@@ -542,6 +542,13 @@ func TestWaitRefuses(t *testing.T) {
 
 		_, err = f.Wait(t.Context(), box, r.ID, Duration(time.Second))
 		require.ErrorIs(t, err, ErrTooMany)
+
+		// It holds up no other device.
+		server := Device{ID: "nServer"}
+		other, err := f.Ask(t.Context(), server, "deploy", "x")
+		require.NoError(t, err)
+		_, err = f.Wait(t.Context(), server, other.ID, Duration(time.Second))
+		require.NoError(t, err)
 
 		// Without waiting the state is always there.
 		_, err = f.Wait(t.Context(), box, r.ID, 0)
