@@ -1,0 +1,167 @@
+:root {
+  color-scheme: light dark;
+  --ground: light-dark(#f4f5f2, #14171a);
+  --raised: light-dark(#ffffff, #1e2327);
+  --ink: light-dark(#1b2023, #e8ebe9);
+  --soft: light-dark(#566066, #a3adb1);
+  --line: light-dark(#cfd4d1, #3a4247);
+  --go: light-dark(#0c6b4a, #7fdcb4);
+  --on-go: light-dark(#ffffff, #0b1f17);
+  --stop: light-dark(#a3261d, #ffaba3);
+  --warn: light-dark(#fff0d6, #3b2c10);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0 auto;
+  max-width: 32rem;
+  padding: 1rem 1rem 3rem;
+  background: var(--ground);
+  color: var(--ink);
+  font:
+    1.0625rem/1.45 system-ui,
+    sans-serif;
+  overflow-wrap: anywhere;
+}
+
+header {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 1rem;
+  margin-bottom: 1.5rem;
+  color: var(--soft);
+  font-size: 0.9375rem;
+}
+
+header a {
+  color: inherit;
+  font-weight: 600;
+  text-decoration: none;
+  padding: 0.5rem 0;
+}
+
+p {
+  margin: 0 0 0.75rem;
+}
+
+.who {
+  margin: 0;
+}
+
+h1 {
+  font-size: 1.25rem;
+  margin: 0 0 0.75rem;
+}
+
+section + section {
+  margin-top: 2.5rem;
+}
+
+.lead {
+  margin: 0;
+  color: var(--soft);
+}
+
+.level {
+  font-size: 2.5rem;
+  line-height: 1.1;
+  letter-spacing: -0.02em;
+  margin: 0.125rem 0 0.5rem;
+}
+
+.opens {
+  font-size: 1.25rem;
+  font-weight: 600;
+}
+
+.reason {
+  margin: 1.25rem 0;
+  padding-left: 0.875rem;
+  border-left: 3px solid var(--line);
+}
+
+.label,
+.quiet,
+.state {
+  color: var(--soft);
+}
+
+.label {
+  font-size: 0.9375rem;
+  margin: 0 0 0.25rem;
+}
+
+.answered {
+  color: var(--ink);
+  font-size: 1.25rem;
+  font-weight: 600;
+}
+
+blockquote {
+  margin: 0;
+}
+
+.notice {
+  background: var(--warn);
+  border-radius: 0.5rem;
+  padding: 0.875rem 1rem;
+}
+
+.card {
+  display: grid;
+  gap: 0.125rem;
+  margin: 0 0 0.75rem;
+  padding: 1rem;
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  color: inherit;
+  text-decoration: none;
+}
+
+.card strong {
+  font-size: 1.375rem;
+}
+
+.card button {
+  margin-top: 0.75rem;
+}
+
+form:not(.card) {
+  display: grid;
+  gap: 1.5rem;
+}
+
+.times {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr));
+  gap: 0.75rem;
+}
+
+button {
+  min-height: 3.5rem;
+  width: 100%;
+  border: 2px solid var(--go);
+  border-radius: 0.75rem;
+  background: var(--go);
+  color: var(--on-go);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+button.deny {
+  background: transparent;
+  border-color: var(--stop);
+  color: var(--stop);
+}
+
+:focus-visible {
+  outline: 3px solid var(--ink);
+  outline-offset: 2px;
+}
