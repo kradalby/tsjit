@@ -213,6 +213,7 @@ func newModel(t require.TestingT, reached map[string]int) *model {
 		log: &sink{}, reached: reached, seen: time.Now(),
 	}
 	m.rights = make([]rights, len(m.tailnet.Peers))
+	m.tail.Linger(3 * time.Minute)
 	m.start(t)
 
 	return m
@@ -1186,8 +1187,8 @@ func (m *model) settle(t *rapid.T) {
 
 		_, now := m.load(t, w)
 		if w.shows != now {
-			// Time changed it a moment ago.
-			require.Equal(t, was[i], w.shows)
+			// Time may have changed it, even more than once, a moment ago.
+			require.NotEqual(t, was[i], now, "nothing changed, but the page is old")
 
 			m.stale = true
 		}
