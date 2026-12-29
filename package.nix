@@ -12,7 +12,7 @@ buildGoModule {
       (lib.fileset.fileFilter (f: f.hasExt "go") ./.)
     ];
   };
-  vendorHash = "sha256-pAwgiKTjX7v/5QDzMfsXubyQyRt2Z6l3A78Y8+/vI+c=";
+  vendorHash = (lib.importJSON ./flakehashes.json).vendor.sri;
   subPackages = [ "cmd/tsjit" ];
   env.CGO_ENABLED = "0";
   # A check of their own, with the race detector.

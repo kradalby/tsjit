@@ -40,5 +40,12 @@ repos:
         name: nix build checks
         entry: bash -c 'nix build --fallback .#checks.x86_64-linux.build .#checks.x86_64-linux.golangci-lint .#checks.x86_64-linux.formatting'
         language: system
-        files: ^(flake\.nix|package\.nix|\.tack/pins\.lock\.json|go\.(mod|sum))$
+        files: ^(flake\.nix|package\.nix|\.tack/pins\.lock\.json|go\.(mod|sum)|flakehashes\.json)$
+        pass_filenames: false
+
+      - id: vendorhash
+        name: vendor hash
+        entry: go run ./cmd/vendorhash check
+        language: system
+        files: ^(go\.(mod|sum)|flakehashes\.json)$
         pass_filenames: false
