@@ -662,7 +662,7 @@ func (m *model) open(t *rapid.T, person int, a *asked) {
 	}
 }
 
-func (m *model) approve(t *rapid.T) {
+func (m *model) approve(t *rapid.T) { //nolint:gocyclo // one case per rule
 	a := drawAsked(t, m)
 	person := drawAnswerer(t, m, a.level)
 
@@ -879,6 +879,12 @@ func (m *model) places() []place {
 // index checks the whole list: what waits for a person, and what they may close.
 func (m *model) index(t *rapid.T) {
 	person := drawPerson(t)
+	// Before the page loads: without an answer from Tailscale that takes long.
+	closable := slices.ContainsFunc(m.places(), func(p place) bool {
+		level, ok := m.levelOf(p)
+
+		return ok && m.mayAnswer(person, level)
+	})
 	status, body := m.get(person, "/")
 
 	if !m.mayLookAt(person, nil) {
@@ -897,11 +903,7 @@ func (m *model) index(t *rapid.T) {
 
 	if m.cannot(http.MethodGet) {
 		require.NotContains(t, body, "Close now")
-		require.Equal(t, slices.ContainsFunc(m.places(), func(p place) bool {
-			level, ok := m.levelOf(p)
-
-			return ok && m.mayAnswer(person, level)
-		}), strings.Contains(body, "cannot read"), "it cannot know")
+		require.Equal(t, closable, strings.Contains(body, "cannot read"), "it cannot know")
 
 		return
 	}
