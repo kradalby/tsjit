@@ -29,6 +29,7 @@ type API struct {
 	mu      sync.Mutex
 	devices map[tailcfg.StableNodeID]map[string]Attribute
 	refuse  map[string]string
+	lose    map[string]bool
 	forget  bool
 	endless bool
 }
@@ -44,6 +45,18 @@ func (a *API) Refuse(method, message string) {
 	}
 
 	a.refuse[method] = message
+}
+
+// Lose makes the API do every call with method, but never answer it.
+func (a *API) Lose(method string, on bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	if a.lose == nil {
+		a.lose = map[string]bool{}
+	}
+
+	a.lose[method] = on
 }
 
 // Forget makes the API accept an attribute without setting it.
@@ -116,6 +129,16 @@ func (a *API) RoundTrip(r *http.Request) (*http.Response, error) {
 
 	w := httptest.NewRecorder()
 	a.ServeHTTP(w, r)
+
+	a.mu.Lock()
+	lost := a.lose[r.Method]
+	a.mu.Unlock()
+
+	if lost {
+		<-r.Context().Done()
+
+		return nil, r.Context().Err()
+	}
 
 	return w.Result(), nil
 }
