@@ -95,8 +95,9 @@ type Store struct {
 	metrics metrics
 
 	// answering lets one answer at a time reach Tailscale, so the first one
-	// is finished before the next one is judged. Taken before mu.
-	answering sync.Mutex
+	// is finished before the next one is judged. Taken before mu. A channel,
+	// because synctest cannot pass time while something waits for a mutex.
+	answering chan struct{}
 
 	mu       sync.Mutex
 	requests map[RequestID]*entry
@@ -126,10 +127,11 @@ func New(cfg Config) (*Store, error) {
 		return prometheus.NewCounter(prometheus.CounterOpts{Namespace: "tsjit", Name: name, Help: help})
 	}
 	s := &Store{
-		cfg:      cfg,
-		requests: map[RequestID]*entry{},
-		waits:    map[tailcfg.StableNodeID]int{},
-		changed:  make(chan struct{}),
+		cfg:       cfg,
+		answering: make(chan struct{}, 1),
+		requests:  map[RequestID]*entry{},
+		waits:     map[tailcfg.StableNodeID]int{},
+		changed:   make(chan struct{}),
 		metrics: metrics{
 			requests:        counter("requests_total", "Requests that people were asked to answer."),
 			notifyErrors:    counter("notify_errors_total", "Requests that no notification was sent for."),
@@ -409,8 +411,8 @@ func (s *Store) Wait(ctx context.Context, d Device, id RequestID, patience Durat
 // Decide answers a request. The first answer counts, except that the person
 // who denied can still approve while the denial lasts.
 func (s *Store) Decide(ctx context.Context, id RequestID, by Person, answer Decision) (Request, error) {
-	s.answering.Lock()
-	defer s.answering.Unlock()
+	s.answering <- struct{}{}
+	defer func() { <-s.answering }()
 
 	r, err := s.Get(id)
 	if err != nil {
@@ -576,8 +578,8 @@ func (s *Store) end(d tailcfg.StableNodeID, a Attribute) {
 // Close removes an attribute that opens a level on a device. It does not ask if
 // the policy still offers the level: what is open must have a way to close.
 func (s *Store) Close(ctx context.Context, d Device, l Level, a Attribute, by Person) error {
-	s.answering.Lock()
-	defer s.answering.Unlock()
+	s.answering <- struct{}{}
+	defer func() { <-s.answering }()
 
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), apiTimeout)
 	defer cancel()
