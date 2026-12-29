@@ -62,6 +62,23 @@ func TestLoadOverrides(t *testing.T) {
 	require.Equal(t, "http://fake", c.TailscaleAPIURL)
 }
 
+// The page can have TLS from somewhere else than the API, or none.
+func TestAPIURL(t *testing.T) {
+	for _, tt := range []struct {
+		base  string
+		plain bool
+		want  string
+	}{
+		{"https://jit", false, "https://jit:8443"},
+		{"https://jit", true, "http://jit:8443"},
+		{"http://jit", false, "https://jit:8443"},
+		{"http://jit", true, "http://jit:8443"},
+	} {
+		c := Config{BaseURL: tt.base, APIPlain: tt.plain}
+		require.Equal(t, tt.want, c.APIURL())
+	}
+}
+
 func TestLoadRefuses(t *testing.T) {
 	for name, change := range map[string]map[string]string{
 		"misspelled variable": {"TSJIT_BASEURL": "x"},

@@ -53,7 +53,16 @@ type Config struct {
 }
 
 // APIURL is where agents find the API.
-func (c *Config) APIURL() string { return c.BaseURL + APIAddr }
+func (c *Config) APIURL() string {
+	scheme := "https://"
+	if c.APIPlain {
+		scheme = "http://"
+	}
+
+	_, host, _ := strings.Cut(c.BaseURL, "://")
+
+	return scheme + host + APIAddr
+}
 
 // Load reads and checks the settings.
 func Load() (*Config, error) {
