@@ -127,7 +127,7 @@ func untilNode(t time.Time) elem.Node {
 	return elem.Text(fmt.Sprintf("Open until %s, %s left", clock(t), left(time.Until(t))))
 }
 
-func clock(t time.Time) string { return t.Local().Format("15:04 MST") } //nolint:gosmopolitan // the approver's clock
+func clock(t time.Time) string { return t.Local().Format("15:04 MST") } //nolint:gosmopolitan // the clock of tsjit's host
 
 func left(d time.Duration) string {
 	if d = d.Round(time.Minute); d < 2*time.Hour {
@@ -146,10 +146,13 @@ func requestNode(r access.Request, c policy.Caller) elem.Node {
 		verb = "asks for"
 	}
 
-	canAnswer := r.State == access.StateWaiting || mine
+	own := r.Device.ID == c.Device.ID
+	canAnswer := (r.State == access.StateWaiting || mine) && !own
 
 	var scope elem.Node = elem.None()
-	if canAnswer {
+	if own {
+		scope = elem.P(nil, elem.Text("This device asked, so only a person on another device can answer."))
+	} else if canAnswer {
 		scope = elem.P(nil, elem.Text("This opens all of it, for every agent on "+r.Device.Name+", until the time is up."))
 	}
 

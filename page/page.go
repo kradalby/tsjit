@@ -259,44 +259,30 @@ func (s *server) open(ctx context.Context, c policy.Caller, last *reading) ([]ac
 
 // find returns the request in the path if the caller may answer it, or
 // writes why not.
-func (s *server) find(w http.ResponseWriter, r *http.Request, c policy.Caller) (access.Request, bool) {
-	var id access.RequestID
-
-	err := id.UnmarshalText([]byte(r.PathValue("id")))
-	if err != nil {
-		err = access.ErrUnknown
-	}
-
-	var req access.Request
-	if err == nil {
-		req, err = s.Store.Get(id)
-	}
+func (s *server) find(w http.ResponseWriter, r *http.Request, c policy.Caller) (access.Request, error) {
+	req, err := s.Store.Get(access.RequestID(r.PathValue("id")))
 
 	switch {
 	case err != nil:
 		s.problem(w, r, c, http.StatusNotFound,
 			"This request is gone. tsjit forgets requests when it restarts, and the agent can ask again.")
 	case !c.MayApprove(req.Level):
+		err = access.ErrNotAllowed
 		s.refuse(w, r)
-	default:
-		return req, true
 	}
 
-	return access.Request{}, false
+	return req, err
 }
 
 func (s *server) request(w http.ResponseWriter, r *http.Request, c policy.Caller) {
-	req, ok := s.find(w, r, c)
-	if !ok {
-		return
+	if req, err := s.find(w, r, c); err == nil {
+		s.showRequest(w, r, c, req, http.StatusOK, "")
 	}
-
-	s.showRequest(w, r, c, req, http.StatusOK, "")
 }
 
 func (s *server) requestEvents(w http.ResponseWriter, r *http.Request, c policy.Caller) {
-	req, ok := s.find(w, r, c)
-	if !ok {
+	req, err := s.find(w, r, c)
+	if err != nil {
 		return
 	}
 
@@ -335,28 +321,35 @@ func decision(r *http.Request) (access.Decision, error) {
 	}
 }
 
+// failed logs a tap that did not do what the button said.
+func (s *server) failed(r *http.Request, c policy.Caller, d access.Device, l access.Level, err error) {
+	s.Log.WarnContext(r.Context(), "page: tap failed", "path", r.URL.Path,
+		"device", d.Name, "level", l, "person", c.Person.Name, "err", err)
+}
+
 func (s *server) answer(w http.ResponseWriter, r *http.Request, c policy.Caller) {
-	req, ok := s.find(w, r, c)
-	if !ok {
+	req, err := s.find(w, r, c)
+	if err != nil {
+		s.failed(r, c, req.Device, req.Level, err)
+
 		return
 	}
 
 	answer, err := decision(r)
-	if err != nil {
-		s.showRequest(w, r, c, req, http.StatusBadRequest, "That answer is not one of the buttons. Nothing changed.")
-
-		return
+	if err == nil {
+		req, err = s.Store.Decide(r.Context(), req.ID, c.Person, answer)
 	}
 
-	now, err := s.Store.Decide(r.Context(), req.ID, c.Person, answer)
 	if err == nil {
 		http.Redirect(w, r, "/r/"+string(req.ID), http.StatusSeeOther)
 
 		return
 	}
 
+	s.failed(r, c, req.Device, req.Level, err)
+
 	status, notice := explain(err)
-	s.showRequest(w, r, c, now, status, notice)
+	s.showRequest(w, r, c, req, status, notice)
 }
 
 func explain(err error) (int, string) {
@@ -377,7 +370,7 @@ func explain(err error) (int, string) {
 	case errors.Is(err, access.ErrNotAllowed):
 		return http.StatusConflict, "The policy no longer allows this. Nothing changed."
 	case errors.Is(err, access.ErrInvalid):
-		return http.StatusBadRequest, "That time is not one of the buttons. Nothing changed."
+		return http.StatusBadRequest, "That is not one of the buttons. Nothing changed."
 	default:
 		return http.StatusBadGateway, "Something went wrong. Nothing changed."
 	}
@@ -390,21 +383,23 @@ func (s *server) close(w http.ResponseWriter, r *http.Request, c policy.Caller) 
 	i := slices.IndexFunc(closable, func(o access.Access) bool {
 		return string(o.Device.ID) == device && string(o.Offer.Attr) == attr
 	})
-	if i < 0 && err != nil {
-		s.showIndex(w, r, c, http.StatusBadGateway, "tsjit cannot read the list of devices now, so it closed nothing.")
-
-		return
-	}
-
 	if i < 0 {
-		s.problem(w, r, c, http.StatusNotFound, "tsjit knows no such access that you may close. If it is still open, "+
-			"it ends by itself, or you can remove the attribute in the Tailscale admin console.")
+		s.failed(r, c, access.Device{Name: device}, "", cmp.Or(err, fmt.Errorf("%w: %s", access.ErrNotAllowed, attr)))
+
+		if err != nil {
+			s.showIndex(w, r, c, http.StatusBadGateway, "tsjit cannot read the list of devices now, so it closed nothing.")
+		} else {
+			s.problem(w, r, c, http.StatusNotFound, "tsjit knows no such access that you may close. If it is still open, "+
+				"it ends by itself, or you can remove the attribute in the Tailscale admin console.")
+		}
 
 		return
 	}
 
 	o := closable[i]
 	if err := s.Store.Close(r.Context(), o.Device, o.Level, o.Offer.Attr, c.Person); err != nil {
+		s.failed(r, c, o.Device, o.Level, err)
+
 		notice := "This is still open."
 		if errors.Is(err, access.ErrUnclear) {
 			notice = "tsjit cannot tell if this is closed. Look again in a minute."

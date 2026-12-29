@@ -703,7 +703,7 @@ func (m *model) open(t *rapid.T, person int, a *asked) {
 	require.NotContains(t, body, "<script>")
 	require.NotContains(t, body, "<b>")
 
-	takes := a.now() == access.StateWaiting || a.denied() && a.by == m.tailnet.Peers[person].UserID
+	takes := person != a.device && (a.now() == access.StateWaiting || a.denied() && a.by == m.tailnet.Peers[person].UserID)
 	shown := offerRE.FindStringSubmatch(body)
 	require.Equal(t, takes, shown != nil, "buttons when they work, and only then")
 

@@ -2,6 +2,7 @@ package page
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"html"
@@ -53,6 +54,7 @@ type fixture struct {
 	api     *tailscaletest.API
 	// reads counts what tsjit asked Tailscale about devices.
 	reads atomic.Int64
+	log   bytes.Buffer
 }
 
 type roundTrip func(*http.Request) (*http.Response, error)
@@ -79,7 +81,7 @@ func newFixture(t testing.TB) *fixture {
 			{Addr: "100.64.0.6", ID: "nJunior", Name: "junior", UserID: 4, User: "Kim", Caps: grant(`{"approve":["elevated"]}`)},
 		}},
 	}
-	log := slog.New(slog.DiscardHandler)
+	log := slog.New(slog.NewTextHandler(&f.log, nil))
 
 	reader, err := policy.NewReader(f.tailnet, log)
 	require.NoError(t, err)
@@ -355,6 +357,27 @@ func TestDeny(t *testing.T) {
 	require.True(t, f.isSet())
 }
 
+// A device that may ask and answer has a person, but not for its own requests.
+func TestOwnRequest(t *testing.T) {
+	f := newFixture(t)
+	f.tailnet.Update(func(n *tailscaletest.Tailnet) {
+		n.Peers[1].Caps = tailcfg.PeerCapMap{policy.Cap: append(n.Peers[0].Caps[policy.Cap], n.Peers[1].Caps[policy.Cap]...)}
+	})
+
+	r, err := f.store.Ask(t.Context(), access.Device{ID: "nPhone", Name: "phone", Addr: addr("100.64.0.2")}, "deploy", "Mine")
+	require.NoError(t, err)
+
+	path := "/r/" + string(r.ID)
+
+	body := f.get(t, phone, path).Body.String()
+	require.NotContains(t, body, "<button")
+	require.Contains(t, body, "on another device")
+
+	body = f.get(t, tablet, path).Body.String()
+	require.Contains(t, body, "<button")
+	require.NotContains(t, body, "on another device")
+}
+
 func TestOldPage(t *testing.T) {
 	f := newFixture(t)
 	path := f.ask(t, "Deploy the page")
@@ -501,6 +524,42 @@ func TestRightLostDuringTheTap(t *testing.T) {
 			require.Equal(t, http.StatusConflict, w.Code, w.Body.String())
 			require.False(t, f.isSet())
 			require.Len(t, f.store.Waiting(), 1)
+		})
+	}
+}
+
+// The owner reads the log to see who tried what.
+func TestLogOfTapsThatFail(t *testing.T) {
+	f := newFixture(t)
+	path := f.ask(t, "Deploy the page")
+	oldOffer := url.Values{"for": {"30m"}, "offer": {"old"}}
+
+	for _, tt := range []struct {
+		name, from, path string
+		form             url.Values
+		want             []string
+	}{
+		{"no right", juniors, path, halfHour, []string{"device=box", "level=deploy", "person=Kim"}},
+		{"other offer", phone, path, oldOffer, []string{"device=box", "level=deploy", "person=Ada", "changed"}},
+		{"no button", phone, path, url.Values{}, []string{"device=box", "level=deploy", "person=Ada"}},
+		{"approved", phone, path, halfHour, nil},
+		{"too late", tablet, path, deny, []string{"device=box", "level=deploy", "person=Grace", "answered"}},
+		{"gone", tablet, "/r/aaaaaaaaaaaaaaaa", deny, []string{"path=/r/aaaaaaaaaaaaaaaa", "person=Grace", "unknown"}},
+		{"close without a right", juniors, "/close", closeDeploy, []string{"path=/close", "person=Kim", "nBox", "custom:jitDeploy"}},
+		{"closed", tablet, "/close", closeDeploy, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f.log.Reset()
+			f.post(t, tt.from, tt.path, tt.form)
+
+			log := f.log.String()
+			require.Equal(t, len(tt.want) > 0, strings.Contains(log, "level=WARN"), log)
+			require.LessOrEqual(t, strings.Count(log, "\n"), 1, log)
+			require.NotContains(t, log, "Deploy the page")
+
+			for _, want := range tt.want {
+				require.Contains(t, log, want)
+			}
 		})
 	}
 }
@@ -978,6 +1037,23 @@ func TestOpenStream(t *testing.T) {
 		time.Sleep(15 * time.Minute) //nolint:forbidigo // the bubble's clock
 		hears("Nothing is open")
 		require.LessOrEqual(t, f.reads.Load()-before, int64(3))
+	})
+}
+
+// What has ended leaves the list at the next look, also if Tailscale is not
+// asked again until much later.
+func TestOpenStreamKnowsTheEnd(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		f.api.Set("nBox", "custom:jitDeploy", tailscaletest.Attribute{Value: true, Expiry: time.Now().Add(time.Minute)})
+		hears := f.attend(t)
+		hears("Close now")
+
+		before := f.reads.Load()
+
+		time.Sleep(time.Minute + refresh) //nolint:forbidigo // the bubble's clock
+		hears("Nothing is open")
+		require.Equal(t, before, f.reads.Load())
 	})
 }
 
