@@ -263,6 +263,12 @@ func (s *Store) pending(d Device, l Level, a Attribute) (Request, *entry, error)
 	defer s.mu.Unlock()
 
 	if e := s.find(d.ID, l); e != nil {
+		if e.Device != d {
+			// An approval asks the policy about this address.
+			e.Device = d
+			s.change()
+		}
+
 		return e.answer()
 	}
 
