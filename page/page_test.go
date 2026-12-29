@@ -265,6 +265,26 @@ func TestApprove(t *testing.T) {
 	require.NotContains(t, body, "30 min</button>")
 }
 
+// The same words for another attribute are another offer.
+func TestApproveAfterTheAttributeChanged(t *testing.T) {
+	f := newFixture(t)
+	path := f.ask(t, "Deploy the page")
+	old := f.get(t, phone, path).Body.String()
+
+	f.tailnet.Update(func(n *tailscaletest.Tailnet) {
+		n.Peers[0].Caps = tailcfg.PeerCapMap{policy.Cap: {
+			`{"request":{"deploy":{"attr":"custom:jitNew","opens":"Root on web & db","max":"2h"}}}`,
+		}}
+	})
+
+	w := f.tap(t, phone, path, old, url.Values{"for": {"30m"}})
+	require.Equal(t, http.StatusConflict, w.Code, w.Body.String())
+	require.False(t, f.isSet())
+
+	_, isOn := f.api.Attribute("nBox", "custom:jitNew")
+	require.False(t, isOn)
+}
+
 // The approver opens what the page said, or nothing.
 func TestApproveAfterTheOfferChanged(t *testing.T) {
 	f := newFixture(t)
@@ -875,13 +895,25 @@ func TestStreamHearsOfAChangeWhileItWrites(t *testing.T) {
 	})
 }
 
-// A right that is gone ends the stream, before it says more.
+// A right that is gone ends the stream, before it says more. That includes the
+// right to this level alone.
 func TestStreamChecksRights(t *testing.T) {
+	for name, caps := range map[string]tailcfg.PeerCapMap{
+		"no grant":      nil,
+		"another level": {policy.Cap: {`{"approve":["elevated"]}`}},
+	} {
+		t.Run(name, func(t *testing.T) { streamChecksRights(t, caps) })
+	}
+}
+
+func streamChecksRights(t *testing.T, caps tailcfg.PeerCapMap) {
+	t.Helper()
+
 	f := newFixture(t)
 	path := f.ask(t, "Deploy the page")
 	connect, events := f.listen(t, path)
 
-	f.tailnet.Update(func(n *tailscaletest.Tailnet) { n.Peers[1].Caps = nil })
+	f.tailnet.Update(func(n *tailscaletest.Tailnet) { n.Peers[1].Caps = caps })
 	require.Equal(t, http.StatusSeeOther, f.post(t, tablet, path, deny).Code)
 
 	select {
