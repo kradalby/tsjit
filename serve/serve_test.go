@@ -463,7 +463,7 @@ func (m *model) grant(t *rapid.T, device int) {
 				Attr: rapid.SampledFrom([]access.Attribute{
 					attrs[i], attrs[i], attrs[i], attrs[i], attrs[2], attrs[1-i],
 				}).Draw(t, "attr"),
-				Opens: rapid.SampledFrom([]string{"Things", "Things", "All <of> \"it\""}).Draw(t, "opens"),
+				Opens: rapid.SampledFrom([]string{"Things", "Things", "All <of>\r\rdata: \"it\""}).Draw(t, "opens"),
 				Max: access.Duration(rapid.SampledFrom([]time.Duration{
 					20 * time.Minute, 2 * time.Hour, 8 * time.Hour, 12 * time.Hour,
 				}).Draw(t, "max")),
@@ -1086,6 +1086,9 @@ func (m *model) load(t *rapid.T, w *watch) (string, string) {
 // ordered sorts the requests of a list. Two that came at the same moment, which
 // only this clock has, are in any order.
 func ordered(shows string) string {
+	// A browser reads any line break as this one.
+	shows = strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(shows)
+
 	cards := strings.Split(shows, "</a>")
 	for i := range cards {
 		cards[i] = strings.TrimPrefix(cards[i], `<section aria-live="polite"><h1>Waiting for you</h1>`)
@@ -1737,7 +1740,8 @@ func TestAtTheSameTime(t *testing.T) {
 			}
 
 			kinds := []string{"approve", "approve", "deny", "close", "close", "look", "ask", "ask", "approve new", "take right", "take right", "give right"}
-			if rapid.Bool().Draw(rt, "offers change") {
+			changing := rapid.Bool().Draw(rt, "offers change")
+			if changing {
 				// The right to ask counts again at the tap, so an ask that is
 				// already under way may outlive it.
 				kinds = []string{"approve", "approve", "deny", "close", "close", "look", "take right", "take right", "take offer", "give offer"}
@@ -1752,7 +1756,7 @@ func TestAtTheSameTime(t *testing.T) {
 			// Chance rarely takes a right from somebody whose answer waits for
 			// another one to finish.
 			script := len(operations) > 2 && rapid.Bool().Draw(rt, "script")
-			fresh := script && w.state == access.StateEnded
+			fresh := script && !changing && w.state == access.StateEnded
 
 			if fresh {
 				// Or approves what one ask made while another ask still reads.
