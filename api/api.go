@@ -12,7 +12,9 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"reflect"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -147,17 +149,23 @@ func New(cfg Config) (http.Handler, error) {
 	api.UseMiddleware(s.identify)
 	api, _ = mcp.Attach(api, mcp.Options{Instructions: fmt.Sprintf(instructions, cfg.APIURL), ForwardHeaders: []string{}})
 
+	// These have huma's own body.
+	invalid := []int{http.StatusUnprocessableEntity}
+
 	huma.Register(api, mcp.WithTool(huma.Operation{
 		OperationID: "list_levels", Method: http.MethodGet, Path: "/v1/levels",
 		Summary: "List what this device may ask for, and what is open now.",
+		Errors:  invalid, Responses: refusals(api, http.StatusForbidden, http.StatusBadGateway),
 	}), s.levels)
 	huma.Register(api, mcp.WithTool(huma.Operation{
 		OperationID: "request_access", Method: http.MethodPost, Path: "/v1/requests", MaxBodyBytes: maxBody,
 		Summary: "Ask a person for access. Returns a link that the user must open to answer.",
+		Errors:  invalid, Responses: refusals(api, http.StatusForbidden, http.StatusConflict, http.StatusBadGateway),
 	}), s.request)
 	huma.Register(api, huma.Operation{
 		OperationID: "get_request", Method: http.MethodGet, Path: "/v1/requests/{id}",
 		Summary: "Get a request, at once or when somebody answers it.",
+		Errors:  invalid, Responses: refusals(api, http.StatusForbidden, http.StatusNotFound, http.StatusTooManyRequests),
 	}, func(ctx context.Context, in *WaitInput) (*RequestOutput, error) {
 		return s.wait(ctx, in.ID.Value, in.Wait.Value)
 	})
@@ -181,6 +189,21 @@ func New(cfg Config) (http.Handler, error) {
 	}
 
 	return patient(h), nil
+}
+
+// refusals documents the answers that have an Error as their body.
+func refusals(api huma.API, statuses ...int) map[string]*huma.Response {
+	schema := api.OpenAPI().Components.Schemas.Schema(reflect.TypeFor[Error](), true, "Error")
+	responses := map[string]*huma.Response{}
+
+	for _, status := range statuses {
+		responses[strconv.Itoa(status)] = &huma.Response{
+			Description: http.StatusText(status),
+			Content:     map[string]*huma.MediaType{"application/json": {Schema: schema}},
+		}
+	}
+
+	return responses
 }
 
 func toolPatience(asked access.Duration) access.Duration {

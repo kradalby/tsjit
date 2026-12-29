@@ -319,6 +319,38 @@ func TestRefusals(t *testing.T) {
 	require.Len(t, f.store.Waiting(), 1)
 }
 
+// A client made from the OpenAPI document must be able to read each refusal.
+func TestRefusalsAreDocumented(t *testing.T) {
+	_, doc := newFixture(t).do(t, box, http.MethodGet, "/openapi.json", "")
+
+	for _, tt := range []struct {
+		method, path string
+		statuses     []string
+	}{
+		{"get", "/v1/levels", []string{"403", "502"}},
+		{"post", "/v1/requests", []string{"403", "409", "502"}},
+		{"get", "/v1/requests/{id}", []string{"403", "404", "429"}},
+	} {
+		responses := doc["paths"].(map[string]any)[tt.path].(map[string]any)[tt.method].(map[string]any)["responses"].(map[string]any)
+
+		schema := func(status, contentType string) any {
+			require.Contains(t, responses, status, tt.path)
+
+			return responses[status].(map[string]any)["content"].(map[string]any)[contentType].(map[string]any)["schema"].(map[string]any)["$ref"]
+		}
+
+		for _, status := range tt.statuses {
+			require.Equal(t, "#/components/schemas/Error", schema(status, "application/json"))
+		}
+
+		require.Equal(t, "#/components/schemas/ErrorModel", schema("422", "application/problem+json"))
+	}
+
+	properties := doc["components"].(map[string]any)["schemas"].(map[string]any)["Error"].(map[string]any)["properties"]
+	require.Contains(t, properties, "code")
+	require.Contains(t, properties, "message")
+}
+
 func TestStrangersGetNothing(t *testing.T) {
 	f := newFixture(t)
 
