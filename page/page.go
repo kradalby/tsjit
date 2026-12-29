@@ -380,7 +380,12 @@ func (s *server) close(w http.ResponseWriter, r *http.Request, c policy.Caller) 
 
 	o := closable[i]
 	if err := s.Store.Close(r.Context(), o.Device, o.Level, o.Offer.Attr, c.Person); err != nil {
-		s.showIndex(w, r, c, http.StatusBadGateway, "This is still open. The error: "+err.Error())
+		notice := "This is still open."
+		if errors.Is(err, access.ErrUnclear) {
+			notice = "tsjit cannot tell if this is closed. Look again in a minute."
+		}
+
+		s.showIndex(w, r, c, http.StatusBadGateway, notice+" The error: "+err.Error())
 
 		return
 	}

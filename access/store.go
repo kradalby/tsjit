@@ -28,6 +28,8 @@ var (
 	// ErrChanged means that the request opens something else than the person
 	// saw.
 	ErrChanged = errors.New("the offer has changed")
+	// ErrUnclear means that Tailscale does not say if the access is open.
+	ErrUnclear = errors.New("not known if it is open")
 )
 
 const (
@@ -36,7 +38,8 @@ const (
 	rememberFor = 24 * time.Hour
 	// maxWaits is per device, for all agents on it.
 	maxWaits = 16
-	// apiTimeout covers one answer: set and read back. An undo gets it again.
+	// apiTimeout covers to set and read back. To remove gets it again, and so
+	// does to read what became of that.
 	apiTimeout    = 30 * time.Second
 	notifyTimeout = 5 * time.Second
 )
@@ -550,21 +553,40 @@ func (s *Store) open(ctx context.Context, r Request, until time.Time, by Person)
 
 	failed := &OpenError{Err: err}
 
-	// A call that hung has used up the time for the answer.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), apiTimeout)
-	defer cancel()
-
-	if undoErr := s.cfg.Attributes.Delete(ctx, r.Device.ID, r.Offer.Attr); undoErr != nil {
-		on, getErr := s.cfg.Attributes.Get(ctx, r.Device.ID)
-		_, isOn := on[r.Offer.Attr]
-		failed.MayBeOpen = getErr != nil || isOn
-	}
+	failed.MayBeOpen = s.remove(ctx, r.Device, r.Offer.Attr) != nil
 
 	s.metrics.tailscaleErrors.Inc()
 	s.cfg.Log.ErrorContext(ctx, "opening access", "request", r.ID,
 		"device", r.Device.Name, "level", r.Level, "may_be_open", failed.MayBeOpen, "err", err)
 
 	return failed
+}
+
+// remove takes an attribute away. It fails if that is still on, or with
+// ErrUnclear.
+func (s *Store) remove(ctx context.Context, d Device, a Attribute) error {
+	// Each call gets time of its own: one that hung has used up what it had.
+	call, cancel := context.WithTimeout(context.WithoutCancel(ctx), apiTimeout)
+	defer cancel()
+
+	err := s.cfg.Attributes.Delete(call, d.ID, a)
+	if err == nil {
+		return nil
+	}
+
+	call, cancel = context.WithTimeout(context.WithoutCancel(ctx), apiTimeout)
+	defer cancel()
+
+	on, readErr := s.Open(call, d)
+	if readErr != nil {
+		return fmt.Errorf("%w: %w", ErrUnclear, err)
+	}
+
+	if _, isOn := on[a]; isOn {
+		return err
+	}
+
+	return nil
 }
 
 func (s *Store) confirm(ctx context.Context, r Request, until time.Time) error {
@@ -623,7 +645,7 @@ func (s *Store) Close(ctx context.Context, d Device, l Level, a Attribute, by Pe
 		return err
 	}
 
-	if err := s.cfg.Attributes.Delete(ctx, d.ID, a); err != nil {
+	if err := s.remove(ctx, d, a); err != nil {
 		s.metrics.tailscaleErrors.Inc()
 		s.cfg.Log.ErrorContext(ctx, "closing access", "device", d.Name, "level", l, "err", err)
 

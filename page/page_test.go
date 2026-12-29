@@ -510,6 +510,22 @@ func TestClose(t *testing.T) {
 	require.Contains(t, f.get(t, phone, path).Body.String(), "is over")
 }
 
+func TestCloseThatMayHaveFailed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		path := f.ask(t, "Deploy the page")
+		require.Equal(t, http.StatusSeeOther, f.post(t, phone, path, halfHour).Code)
+
+		f.api.Lose(http.MethodDelete, true)
+		f.api.Refuse(http.MethodGet, "down")
+
+		w := f.post(t, tablet, "/close", closeDeploy)
+		require.Equal(t, http.StatusBadGateway, w.Code)
+		require.Contains(t, w.Body.String(), "cannot tell")
+		require.NotContains(t, w.Body.String(), "still open")
+	})
+}
+
 // The policy takes back the offer, not what is open. Who could approve it can
 // still see and close it, and nobody else.
 func TestCloseWithoutAnOffer(t *testing.T) {

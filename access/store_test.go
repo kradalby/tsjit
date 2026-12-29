@@ -370,12 +370,14 @@ func TestApproveFails(t *testing.T) {
 
 // The time that a lost answer costs must not be the time that the undo needs.
 func TestApproveIsUndoneWhenTheAnswerIsLost(t *testing.T) {
-	for _, method := range []string{http.MethodPost, http.MethodGet} {
+	for _, method := range []string{http.MethodPost, http.MethodGet, http.MethodDelete} {
 		t.Run(method, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				f := newFixture(t)
 				r := f.ask(t)
 				f.api.Lose(method, true)
+				// Without this, an answer that loses only the undo succeeds.
+				f.api.Endless(true)
 
 				_, err := f.Decide(t.Context(), r.ID, ada, half)
 
@@ -540,11 +542,43 @@ func TestCloseFails(t *testing.T) {
 	require.NoError(t, err)
 
 	f.api.Refuse(http.MethodDelete, "down")
-	require.ErrorContains(t, f.Close(t.Context(), box, "deploy", deploy.Attr, ada), "down")
+	err = f.Close(t.Context(), box, "deploy", deploy.Attr, ada)
+	require.ErrorContains(t, err, "down")
+	require.NotErrorIs(t, err, ErrUnclear)
 
 	got, err := f.Get(r.ID)
 	require.NoError(t, err)
 	require.Equal(t, StateOpen, got.State)
+}
+
+// Tailscale may have closed it all the same.
+func TestCloseReadsBackWhenTheAnswerIsLost(t *testing.T) {
+	for name, tt := range map[string]struct {
+		breakIt func(*tailscaletest.API)
+		says    error
+		want    State
+	}{
+		"closed":    {breakIt: func(*tailscaletest.API) {}, want: StateEnded},
+		"not known": {breakIt: func(a *tailscaletest.API) { a.Refuse(http.MethodGet, "down") }, says: ErrUnclear, want: StateOpen},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newFixture(t)
+				r := f.ask(t)
+
+				_, err := f.Decide(t.Context(), r.ID, ada, half)
+				require.NoError(t, err)
+
+				f.api.Lose(http.MethodDelete, true)
+				tt.breakIt(f.api)
+				require.ErrorIs(t, f.Close(t.Context(), box, "deploy", deploy.Attr, ada), tt.says)
+
+				got, err := f.Get(r.ID)
+				require.NoError(t, err)
+				require.Equal(t, tt.want, got.State)
+			})
+		})
+	}
 }
 
 // A restart forgets requests, but not access.

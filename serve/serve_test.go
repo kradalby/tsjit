@@ -825,24 +825,31 @@ func (m *model) close(t *rapid.T) {
 	person := drawAnswerer(t, m, level)
 
 	may := known && m.mayAnswer(person, level)
-	// Tailscale answers 404 for a device that has left, and tsjit says that.
-	works := !m.cannot(http.MethodDelete) && m.tailnet.Peers[p.device].Addr != ""
 	_, offered := m.rights[p.device].request[level]
 
 	status, body := m.post(person, "/close", m.closeForm(p))
+	_, on := m.isOn(p)
+	// Without a good answer, also for a device that has left, tsjit looks.
+	answers := !m.cannot(http.MethodDelete) && m.tailnet.Peers[p.device].Addr != ""
+	looks := !m.cannot(http.MethodGet)
+	works := answers || looks && !on
 	require.Equal(t, may && works, status == http.StatusSeeOther, "%d %s", status, body)
 
 	if !may {
 		return
 	}
 
-	_, on := m.isOn(p)
 	if _, ok := m.approved[p]; ok && !on {
 		m.reached["closed"]++
 
 		if !offered {
 			m.reached["closed without an offer"]++
 		}
+	}
+
+	if !works {
+		require.Equal(t, looks, strings.Contains(body, "This is still open"))
+		require.Equal(t, !looks, strings.Contains(body, "cannot tell"))
 	}
 
 	if on {
