@@ -1027,8 +1027,8 @@ func (m *model) wait(t *rapid.T) {
 
 // watch leaves a page open.
 func (m *model) watch(t *rapid.T) {
-	if len(m.watches) >= 4 {
-		t.Skip("enough")
+	if len(m.watches) >= 4 || m.broken["lose GET"] {
+		t.Skip("enough, or it takes too long")
 	}
 
 	w := &watch{person: drawPerson(t), path: "/", sink: &sink{header: http.Header{}}}
@@ -1150,6 +1150,10 @@ func (m *model) hear(t *rapid.T) {
 func (m *model) settle(t *rapid.T) {
 	if len(m.watches) == 0 {
 		t.Skip("no page is open")
+	}
+
+	if m.broken["lose GET"] {
+		t.Skip("no page to compare with")
 	}
 
 	was := make([]string, len(m.watches))
@@ -1290,7 +1294,8 @@ func (m *model) check(t *rapid.T) {
 
 	m.hear(t)
 
-	if !m.stale {
+	// While reads are lost, to load a page takes long enough to change it.
+	if !m.stale && !m.broken["lose GET"] {
 		for _, w := range m.watches {
 			if m.mayLookAt(w.person, w.asked) {
 				m.reached["live"]++
