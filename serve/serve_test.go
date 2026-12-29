@@ -81,6 +81,8 @@ type asked struct {
 	state  access.State
 	until  time.Time
 	by     tailcfg.UserID
+	// answered is when the last answer was done, also if it failed.
+	answered time.Time
 	// addr is the one that the device last asked from.
 	addr string
 	// offer is what the page shows, and for an open request what it opened.
@@ -102,6 +104,15 @@ func (a *asked) now() access.State {
 	}
 
 	return a.state
+}
+
+// left is when it no longer waited. It does not run out during an answer.
+func (a *asked) left() time.Time {
+	if a.state == access.StateWaiting && a.until.After(a.answered) {
+		return a.until
+	}
+
+	return a.answered
 }
 
 // denied means that a denial still counts.
@@ -180,6 +191,7 @@ func (s *sink) take() (string, bool) {
 type model struct {
 	tailnet *tailscaletest.Tailnet
 	tail    *tailscaletest.API
+	store   *access.Store
 	h       *Handlers
 	log     *sink
 	// stop ends what waits on a tsjit that is restarted.
@@ -263,12 +275,12 @@ func (m *model) start(t require.TestingT) {
 	attributes, err := access.NewTailscale(access.TailscaleConfig{HTTP: &http.Client{Transport: m.line}})
 	require.NoError(t, err)
 
-	store, err := access.New(access.Config{
+	m.store, err = access.New(access.Config{
 		Attributes: attributes, Rights: reader, Notifier: m, Registerer: prometheus.NewRegistry(), Log: log,
 	})
 	require.NoError(t, err)
 
-	m.h, err = NewHandlers(store, reader, "https://"+host, "https://"+host+":8443", log)
+	m.h, err = NewHandlers(m.store, reader, "https://"+host, "https://"+host+":8443", log)
 	require.NoError(t, err)
 
 	m.asked, m.watches, m.waiters, m.tabs, m.tried = nil, nil, nil, map[tab]access.Offer{}, map[place]tried{}
@@ -751,6 +763,7 @@ func (m *model) approve(t *rapid.T) { //nolint:gocyclo // one case per rule
 	status, body := m.post(person, "/r/"+string(a.id), form)
 
 	if sameMind || changedMind {
+		a.answered = time.Now()
 		m.told()
 	}
 
@@ -848,6 +861,7 @@ func (m *model) deny(t *rapid.T) {
 	require.Equal(t, may, status == http.StatusSeeOther, "%d %s", status, body)
 
 	if may {
+		a.answered = time.Now()
 		m.told()
 		m.reached["denied"]++
 		a.state, a.by, a.until = access.StateDenied, m.tailnet.Peers[person].UserID, time.Now().Add(time.Hour)
@@ -1422,8 +1436,11 @@ func (m *model) check(t *rapid.T) {
 			require.True(t, over, "the wait ended with %d %s", w.code, w.body)
 
 			state := w.asked.now()
-			if !time.Now().Before(w.until) && strings.Contains(w.body, `"state":"waiting"`) {
-				// The patience ended first, somewhere on the way here.
+			if left := w.asked.left(); w.until.Before(left) {
+				m.reached["patience ended first"]++
+				state = access.StateWaiting
+			} else if w.until.Equal(left) && left.Equal(w.asked.answered) && strings.Contains(w.body, `"state":"waiting"`) {
+				m.reached["patience ended with the answer"]++
 				state = access.StateWaiting
 			}
 
@@ -2151,6 +2168,11 @@ func TestAtTheSameTime(t *testing.T) {
 			m.do(m.ctx, &look, id, offer)
 			end.state = access.State(look.got)
 
+			answered, err := m.store.Get(id)
+			require.NoError(rt, err)
+
+			end.by = answered.AnsweredBy.ID
+
 			waiting := map[access.RequestID]bool{id: end.state == access.StateWaiting}
 
 			for _, o := range operations {
@@ -2179,14 +2201,7 @@ func TestAtTheSameTime(t *testing.T) {
 				}
 			}
 
-			explained := false
-
-			for _, by := range []tailcfg.UserID{0, 1, 2} {
-				end.by = by
-				explained = explained || before.explains(operations, users, end)
-			}
-
-			require.True(rt, explained, "no order explains it: from %+v\n%+v\nto %+v", before, operations, end)
+			require.True(rt, before.explains(operations, users, end), "no order explains it: from %+v\n%+v\nto %+v", before, operations, end)
 		})
 	})
 
