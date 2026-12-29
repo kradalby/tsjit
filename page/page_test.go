@@ -6,6 +6,7 @@ import (
 	"html"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -118,6 +119,23 @@ func (f *fixture) post(t testing.TB, from, path string, form url.Values, headers
 	return f.do(t, r, from, headers...)
 }
 
+var hiddenRE = regexp.MustCompile(`<input[^>]*type="hidden"[^>]*>`)
+
+// tap posts one button of the page that body is, with its hidden fields.
+func (f *fixture) tap(t testing.TB, from, path, body string, button url.Values) *httptest.ResponseRecorder {
+	t.Helper()
+
+	form := maps.Clone(button)
+
+	for _, input := range hiddenRE.FindAllString(body, -1) {
+		name := regexp.MustCompile(`name="([^"]*)"`).FindStringSubmatch(input)
+		value := regexp.MustCompile(`value="([^"]*)"`).FindStringSubmatch(input)
+		form.Set(html.UnescapeString(name[1]), html.UnescapeString(value[1]))
+	}
+
+	return f.post(t, from, path, form)
+}
+
 func (f *fixture) do(t testing.TB, r *http.Request, from string, headers ...string) *httptest.ResponseRecorder {
 	t.Helper()
 
@@ -212,6 +230,32 @@ func TestApprove(t *testing.T) {
 	require.Contains(t, body, "Open until")
 	require.Contains(t, body, "Ada")
 	require.NotContains(t, body, "30 min</button>")
+}
+
+// The approver opens what the page said, or nothing.
+func TestApproveAfterTheOfferChanged(t *testing.T) {
+	f := newFixture(t)
+	path := f.ask(t, "Deploy the page")
+	old := f.get(t, phone, path).Body.String()
+	require.Contains(t, old, "Root on web &amp; db")
+
+	f.tailnet.Update(func(n *tailscaletest.Tailnet) {
+		n.Peers[0].Caps = tailcfg.PeerCapMap{policy.Cap: {
+			`{"request":{"deploy":{"attr":"custom:jitDeploy","opens":"Root on everything","max":"2h"}}}`,
+		}}
+	})
+
+	w := f.tap(t, phone, path, old, halfHour)
+	require.Equal(t, http.StatusConflict, w.Code, w.Body.String())
+	require.False(t, f.isSet())
+	require.Contains(t, w.Body.String(), "Root on everything")
+
+	// Another page that is still old does not count either.
+	require.Equal(t, http.StatusConflict, f.tap(t, tablet, path, old, halfHour).Code)
+	require.False(t, f.isSet())
+
+	require.Equal(t, http.StatusSeeOther, f.tap(t, phone, path, w.Body.String(), halfHour).Code)
+	require.True(t, f.isSet())
 }
 
 func TestDeny(t *testing.T) {
