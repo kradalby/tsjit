@@ -83,6 +83,8 @@ MCP server tells every client how to ask, show the link and wait.
 | `POST /v1/requests`              | `request_access`  | asks, returns the link                             |
 | `GET /v1/requests/{id}?wait=12h` | `wait_for_access` | the state, at once or when somebody answers        |
 
+The tool waits 50 seconds at most, and then the agent calls it again.
+
 ```console
 $ claude mcp add --transport http tsjit https://tsjit.example.ts.net:8443/mcp
 $ curl -s https://tsjit.example.ts.net:8443/v1/requests --json '{"level": "deploy", "reason": "Deploy the new page"}'
@@ -103,7 +105,8 @@ $ curl -s https://tsjit.example.ts.net:8443/v1/requests --json '{"level": "deplo
   the attribute in the Tailscale admin console.
 - Tailscale removes an attribute within a few minutes after its end time.
 - The reason comes from an agent and is not checked. It goes to Tailscale's
-  audit log with the approver's name, but not to Discord or tsjit's log.
+  audit log after the approver's name, cut at 200 characters, but not to Discord
+  or tsjit's log.
 - Who has root on tsjit's host can open every level, and so can who holds its
   OAuth client.
 
