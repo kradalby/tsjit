@@ -54,7 +54,9 @@ type fixture struct {
 	api     *tailscaletest.API
 	// reads counts what tsjit asked Tailscale about devices.
 	reads atomic.Int64
-	log   bytes.Buffer
+	// meanwhile, if set, happens once while an answer of Tailscale is on its way.
+	meanwhile func()
+	log       bytes.Buffer
 }
 
 type roundTrip func(*http.Request) (*http.Response, error)
@@ -92,7 +94,13 @@ func newFixture(t testing.TB) *fixture {
 				f.reads.Add(1)
 			}
 
-			return f.api.RoundTrip(r)
+			resp, err := f.api.RoundTrip(r)
+			if meanwhile := f.meanwhile; meanwhile != nil {
+				f.meanwhile = nil
+				meanwhile()
+			}
+
+			return resp, err
 		}),
 	}})
 	require.NoError(t, err)
@@ -997,7 +1005,10 @@ func TestOpenStreamChecksRights(t *testing.T) {
 		f.api.Set("nBox", "custom:jitDeploy", tailscaletest.Attribute{Value: true, Expiry: time.Now().Add(time.Hour)})
 		f.api.Lose(http.MethodGet, true)
 
-		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+host+"/events", nil)
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+
+		r := httptest.NewRequestWithContext(ctx, http.MethodGet, "https://"+host+"/events", nil)
 		r.RemoteAddr = phone
 		w := httptest.NewRecorder()
 		start := time.Now()
@@ -1044,6 +1055,15 @@ func TestOpenStream(t *testing.T) {
 		time.Sleep(15 * time.Minute) //nolint:forbidigo // the bubble's clock
 		hears("Nothing is open")
 		require.LessOrEqual(t, f.reads.Load()-before, int64(3))
+	})
+}
+
+func TestOpenStreamHearsOfAChangeWhileItReads(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		path := f.ask(t, "Deploy the page")
+		f.meanwhile = func() { require.Equal(t, http.StatusSeeOther, f.post(t, tablet, path, halfHour).Code) }
+		f.attend(t)("Close now")
 	})
 }
 
