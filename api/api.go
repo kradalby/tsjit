@@ -36,7 +36,7 @@ const (
 const instructions = `This server gives this device more access for a short time, after a person approves.
 
 - Ask when a tool or a connection refuses you and names a level, or when list_levels shows the level that your task needs. Ask for one level, just before you need it, and give the real reason in one sentence. A person reads it.
-- request_access returns a link. Show it to the user as the last thing you write, then call wait_for_access, or end your turn.
+- request_access returns a state. If the state is "waiting", it comes with a link: show it to the user as the last thing you write, then call wait_for_access, or end your turn.
 - wait_for_access returns after 50 seconds at most. Call it again while the state is "waiting" and you have nothing else to do. To wait in the background, run: curl -s "%s/v1/requests/ID?wait=12h"
 - When the state is "open", try again what was refused. The access is for every agent on this device and ends by itself. Check that the time left is enough before you start work that must not stop halfway.
 - A denial is final. Do not ask again, do not ask for another level instead and do not look for another way. Tell the user.`
@@ -159,8 +159,8 @@ func New(cfg Config) (http.Handler, error) {
 	}), s.levels)
 	huma.Register(api, mcp.WithTool(huma.Operation{
 		OperationID: "request_access", Method: http.MethodPost, Path: "/v1/requests", MaxBodyBytes: maxBody,
-		Summary: "Ask a person for access. Returns a link that the user must open to answer.",
-		Errors:  invalid, Responses: refusals(api, http.StatusForbidden, http.StatusConflict, http.StatusBadGateway),
+		Summary: "Ask a person for access. While the state is waiting, the user must open the link to answer.",
+		Errors:  append(invalid, http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnsupportedMediaType), Responses: refusals(api, http.StatusForbidden, http.StatusConflict, http.StatusBadGateway),
 	}), s.request)
 	huma.Register(api, huma.Operation{
 		OperationID: "get_request", Method: http.MethodGet, Path: "/v1/requests/{id}",

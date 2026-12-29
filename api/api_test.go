@@ -343,7 +343,15 @@ func TestRefusalsAreDocumented(t *testing.T) {
 			require.Equal(t, "#/components/schemas/Error", schema(status, "application/json"))
 		}
 
-		require.Equal(t, "#/components/schemas/ErrorModel", schema("422", "application/problem+json"))
+		// These have huma's own body.
+		invalid := []string{"422"}
+		if tt.method == "post" {
+			invalid = append(invalid, "400", "413", "415")
+		}
+
+		for _, status := range invalid {
+			require.Equal(t, "#/components/schemas/ErrorModel", schema(status, "application/problem+json"))
+		}
 	}
 
 	properties := doc["components"].(map[string]any)["schemas"].(map[string]any)["Error"].(map[string]any)["properties"]
@@ -388,6 +396,7 @@ func TestToolsAndInstructions(t *testing.T) {
 		"clientInfo": map[string]any{"name": "test", "version": "1"},
 	})
 	require.Contains(t, res["instructions"], "A denial is final")
+	require.Contains(t, res["instructions"], `If the state is "waiting", it comes with a link`)
 	require.Contains(t, res["instructions"], `"https://`+host+`:8443/v1/requests/ID?wait=12h"`)
 
 	names := map[string]string{}

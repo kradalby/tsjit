@@ -65,7 +65,10 @@ shows that.
 ],
 ```
 
-- `attr` starts with `custom:jit`. tsjit touches no other attribute.
+- `attr` is `custom:jit` and then 1 to 40 letters or digits. tsjit touches no
+  other attribute.
+- A level is a name of at most 32 characters: `a-z`, `0-9` and `-`, first a
+  letter.
 - `max` is from a minute to 12 hours.
 - Two levels of one device cannot share an attribute.
 - A value that tsjit does not fully understand refuses that caller everything.
@@ -75,12 +78,12 @@ shows that.
 ## For agents
 
 The API is on port 8443, with MCP at `/mcp` and OpenAPI at `/openapi.json`. The
-MCP server tells every client how to ask, show the link and wait.
+MCP server tells every client how to ask, when to show the link, and to wait.
 
 | Call                             | MCP tool          | Does                                               |
 | -------------------------------- | ----------------- | -------------------------------------------------- |
 | `GET /v1/levels`                 | `list_levels`     | what this device may ask for, and what is open now |
-| `POST /v1/requests`              | `request_access`  | asks, returns the link                             |
+| `POST /v1/requests`              | `request_access`  | asks, returns the state, and a link if it waits    |
 | `GET /v1/requests/{id}?wait=12h` | `wait_for_access` | the state, at once or when somebody answers        |
 
 The tool waits 50 seconds at most, and then the agent calls it again.
@@ -113,8 +116,12 @@ $ curl -s https://tsjit.example.ts.net:8443/v1/requests --json '{"level": "deplo
 ## Running it
 
 `nixosModules.default` has `services.tsjit`. The OAuth client needs the scope
-`devices:posture_attributes` and nothing else. All settings are in
-`config/config.go`.
+`devices:posture_attributes` and nothing else. The Discord webhook is required.
+All settings are in `config/config.go`.
+
+The auth key is only for the first login, so make it single-use. After that the
+node's key is in `/var/lib/tsjit`. Without that directory, tsjit needs a new auth
+key.
 
 `/metrics` and `/debug` are on the tailnet, behind the grant
 `kradalby.no/cap/ops` of [kra/web](https://github.com/kradalby/kra/tree/main/web).
