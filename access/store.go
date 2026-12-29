@@ -64,9 +64,12 @@ func (e *OpenError) Error() string { return "opening access: " + e.Err.Error() }
 
 func (e *OpenError) Unwrap() error { return e.Err }
 
-// Offers says what the policy lets a device ask for right now.
-type Offers interface {
+// Rights says what the policy allows right now.
+type Rights interface {
+	// Offer returns what a device may ask for.
 	Offer(ctx context.Context, d Device, l Level) (Offer, error)
+	// MayAnswer returns ErrNotAllowed unless the person may answer and close.
+	MayAnswer(ctx context.Context, p Person, l Level) error
 }
 
 // Notifier tells the approvers about a request.
@@ -77,7 +80,7 @@ type Notifier interface {
 // Config is what a Store needs. All of it is required.
 type Config struct {
 	Attributes Attributes
-	Offers     Offers
+	Rights     Rights
 	Notifier   Notifier
 	Registerer prometheus.Registerer
 	Log        *slog.Logger
@@ -112,7 +115,7 @@ type metrics struct {
 
 // New returns an empty Store.
 func New(cfg Config) (*Store, error) {
-	if cfg.Attributes == nil || cfg.Offers == nil || cfg.Notifier == nil || cfg.Registerer == nil || cfg.Log == nil {
+	if cfg.Attributes == nil || cfg.Rights == nil || cfg.Notifier == nil || cfg.Registerer == nil || cfg.Log == nil {
 		return nil, fmt.Errorf("%w: incomplete access.Config", ErrInvalid)
 	}
 
@@ -205,7 +208,7 @@ func (s *Store) find(d tailcfg.StableNodeID, l Level) *entry {
 // Ask asks for a level. There is one live request per device and level: a
 // second ask returns the first one. With ErrDenied comes the denied request.
 func (s *Store) Ask(ctx context.Context, d Device, l Level, reason Reason) (Request, error) {
-	offer, err := s.cfg.Offers.Offer(ctx, d, l)
+	offer, err := s.cfg.Rights.Offer(ctx, d, l)
 	if err != nil {
 		return Request{}, err
 	}
@@ -418,6 +421,11 @@ func (s *Store) Decide(ctx context.Context, id RequestID, by Person, answer Deci
 		return r, ErrAnswered
 	}
 
+	// The tap may have waited long for its turn.
+	if err := s.cfg.Rights.MayAnswer(ctx, by, r.Level); err != nil {
+		return r, err
+	}
+
 	state, until, name := StateDenied, time.Now().Add(denyFor), "deny"
 
 	if isApproval {
@@ -425,7 +433,7 @@ func (s *Store) Decide(ctx context.Context, id RequestID, by Person, answer Deci
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), apiTimeout)
 		defer cancel()
 
-		offer, err := s.cfg.Offers.Offer(ctx, r.Device, r.Level)
+		offer, err := s.cfg.Rights.Offer(ctx, r.Device, r.Level)
 		if err != nil {
 			return r, err
 		}
@@ -534,7 +542,11 @@ func (s *Store) Close(ctx context.Context, d Device, l Level, by Person) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), apiTimeout)
 	defer cancel()
 
-	offer, err := s.cfg.Offers.Offer(ctx, d, l)
+	if err := s.cfg.Rights.MayAnswer(ctx, by, l); err != nil {
+		return err
+	}
+
+	offer, err := s.cfg.Rights.Offer(ctx, d, l)
 	if err != nil {
 		return err
 	}

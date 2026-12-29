@@ -32,7 +32,7 @@ const (
 
 func parse(s string) netip.Addr { return netip.MustParseAddr(s) }
 
-var ada = access.Person{ID: 1, Name: "Ada", Node: "nPhone"}
+var ada = access.Person{ID: 1, Name: "Ada", Node: "nPhone", Addr: parse("100.64.0.2")}
 
 type quiet struct{}
 
@@ -59,7 +59,7 @@ func newFixture(t testing.TB) *fixture {
 		api: &tailscaletest.API{},
 		tailnet: &tailscaletest.Tailnet{Peers: []tailscaletest.Peer{
 			{Addr: "100.64.0.1", ID: "nBox", Name: "box", Tags: []string{"tag:dev"}, Caps: offers},
-			{Addr: "100.64.0.2", ID: "nPhone", Name: "phone", UserID: 1, User: "Ada", Caps: grant(`{"approve":["deploy"]}`)},
+			{Addr: "100.64.0.2", ID: "nPhone", Name: "phone", UserID: 1, User: "Ada", Caps: grant(`{"approve":["deploy","elevated"]}`)},
 			{Addr: "100.64.0.3", ID: "nOther", Name: "other", Tags: []string{"tag:dev"}, Caps: offers},
 			{Addr: "100.64.0.4", ID: "nNobody", Name: "nobody", Tags: []string{"tag:dev"}},
 		}},
@@ -73,7 +73,7 @@ func newFixture(t testing.TB) *fixture {
 	require.NoError(t, err)
 
 	f.store, err = access.New(access.Config{
-		Attributes: ts, Offers: reader, Notifier: quiet{}, Registerer: prometheus.NewRegistry(), Log: log,
+		Attributes: ts, Rights: reader, Notifier: quiet{}, Registerer: prometheus.NewRegistry(), Log: log,
 	})
 	require.NoError(t, err)
 

@@ -147,7 +147,7 @@ func newDemo(ctx context.Context, baseURL, apiURL string, refuse bool) (*serve.H
 	}
 
 	store, err := access.New(access.Config{
-		Attributes: attributes, Offers: reader, Notifier: silent{}, Registerer: prometheus.NewRegistry(), Log: log,
+		Attributes: attributes, Rights: reader, Notifier: silent{}, Registerer: prometheus.NewRegistry(), Log: log,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("creating store: %w", err)

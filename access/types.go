@@ -190,6 +190,8 @@ type Person struct {
 	Name string
 	// Node is the device they answer from.
 	Node tailcfg.StableNodeID
+	// Addr finds the person's current grants again.
+	Addr netip.Addr
 }
 
 // State is where a request stands.

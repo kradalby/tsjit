@@ -116,7 +116,7 @@ func (m *model) start(t require.TestingT) {
 	require.NoError(t, err)
 
 	store, err := access.New(access.Config{
-		Attributes: attributes, Offers: reader, Notifier: quiet{}, Registerer: prometheus.NewRegistry(), Log: log,
+		Attributes: attributes, Rights: reader, Notifier: quiet{}, Registerer: prometheus.NewRegistry(), Log: log,
 	})
 	require.NoError(t, err)
 

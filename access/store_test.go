@@ -37,6 +37,8 @@ func (p policyFake) Offer(_ context.Context, _ Device, l Level) (Offer, error) {
 	return o, nil
 }
 
+func (p policyFake) MayAnswer(context.Context, Person, Level) error { return nil }
+
 type fixture struct {
 	*Store
 
@@ -63,7 +65,7 @@ func newFixture(t testing.TB) *fixture {
 
 	f.Store, err = New(Config{
 		Attributes: newTailscale(t, f.api),
-		Offers:     f.policy,
+		Rights:     f.policy,
 		Notifier:   f,
 		Registerer: prometheus.NewRegistry(),
 		Log:        slog.New(slog.DiscardHandler),

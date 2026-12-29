@@ -51,7 +51,7 @@ func TestIdentify(t *testing.T) {
 
 	phone, err := r.Identify(t.Context(), "100.64.0.2:4711")
 	require.NoError(t, err)
-	require.Equal(t, access.Person{ID: 1, Name: "Ada", Node: "nPhone"}, phone.Person)
+	require.Equal(t, access.Person{ID: 1, Name: "Ada", Node: "nPhone", Addr: phone.Device.Addr}, phone.Person)
 	require.True(t, phone.MayApprove("deploy"))
 	require.False(t, phone.MayApprove("critical"))
 	require.True(t, phone.IsApprover())
@@ -96,6 +96,24 @@ func TestOffer(t *testing.T) {
 	n.Peers[0].ID = "nNew"
 	_, err = r.Offer(t.Context(), box.Device, "deploy")
 	require.ErrorIs(t, err, access.ErrNotAllowed)
+}
+
+func TestMayAnswer(t *testing.T) {
+	n := tailnet()
+	r := newReader(t, n)
+
+	phone, err := r.Identify(t.Context(), "100.64.0.2:4711")
+	require.NoError(t, err)
+	require.NoError(t, r.MayAnswer(t.Context(), phone.Person, "deploy"))
+	require.ErrorIs(t, r.MayAnswer(t.Context(), phone.Person, "critical"), access.ErrNotAllowed)
+	require.ErrorIs(t, r.MayAnswer(t.Context(), access.Person{}, "deploy"), access.ErrNotAllowed)
+
+	// Another person, or another device, has the address now.
+	n.Peers[1].UserID = 2
+	require.ErrorIs(t, r.MayAnswer(t.Context(), phone.Person, "deploy"), access.ErrNotAllowed)
+
+	n.Peers[1].UserID, n.Peers[1].ID = 1, "nNew"
+	require.ErrorIs(t, r.MayAnswer(t.Context(), phone.Person, "deploy"), access.ErrNotAllowed)
 }
 
 func TestAskers(t *testing.T) {

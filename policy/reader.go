@@ -42,7 +42,7 @@ type Reader struct {
 	log *slog.Logger
 }
 
-var _ access.Offers = (*Reader)(nil)
+var _ access.Rights = (*Reader)(nil)
 
 // NewReader returns a Reader.
 func NewReader(n Tailnet, log *slog.Logger) (*Reader, error) {
@@ -89,6 +89,7 @@ func (r *Reader) Identify(ctx context.Context, remoteAddr string) (Caller, error
 		ID:   who.UserProfile.ID,
 		Name: cmp.Or(who.UserProfile.DisplayName, who.UserProfile.LoginName),
 		Node: who.Node.StableID,
+		Addr: addr,
 	}
 
 	return c, nil
@@ -102,7 +103,7 @@ func parseAddr(s string) (netip.Addr, error) {
 	return netip.ParseAddr(s)
 }
 
-// Offer implements access.Offers.
+// Offer implements access.Rights.
 func (r *Reader) Offer(ctx context.Context, d access.Device, l access.Level) (access.Offer, error) {
 	c, err := r.Identify(ctx, d.Addr.String())
 	if err != nil {
@@ -115,6 +116,20 @@ func (r *Reader) Offer(ctx context.Context, d access.Device, l access.Level) (ac
 	}
 
 	return offer, nil
+}
+
+// MayAnswer implements access.Rights.
+func (r *Reader) MayAnswer(ctx context.Context, p access.Person, l access.Level) error {
+	c, err := r.Identify(ctx, p.Addr.String())
+	if err != nil {
+		return err
+	}
+
+	if c.Person.ID != p.ID || c.Person.Node != p.Node || !c.MayApprove(l) {
+		return fmt.Errorf("%w: the policy does not let %s answer for %s", access.ErrNotAllowed, p.Name, l)
+	}
+
+	return nil
 }
 
 // Askers returns the devices that may ask for anything, by name.

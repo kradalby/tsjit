@@ -89,7 +89,7 @@ func Run(ctx context.Context, cfg *config.Config, reg prometheus.Registerer, log
 	}
 
 	store, err := access.New(access.Config{
-		Attributes: attributes, Offers: reader, Notifier: discord, Registerer: reg, Log: log,
+		Attributes: attributes, Rights: reader, Notifier: discord, Registerer: reg, Log: log,
 	})
 	if err != nil {
 		return fmt.Errorf("creating store: %w", err)

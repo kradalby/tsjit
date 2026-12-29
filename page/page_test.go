@@ -77,7 +77,7 @@ func newFixture(t testing.TB) *fixture {
 	require.NoError(t, err)
 
 	f.store, err = access.New(access.Config{
-		Attributes: ts, Offers: reader, Notifier: quiet{}, Registerer: prometheus.NewRegistry(), Log: log,
+		Attributes: ts, Rights: reader, Notifier: quiet{}, Registerer: prometheus.NewRegistry(), Log: log,
 	})
 	require.NoError(t, err)
 
