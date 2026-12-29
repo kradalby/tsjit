@@ -59,8 +59,8 @@ type (
 	// Level is one that the calling device may ask for.
 	Level struct {
 		Name  access.Level    `json:"name"`
-		Opens string          `doc:"What it opens"                     json:"opens"`
-		Max   access.Duration `doc:"The longest time it can stay open" json:"max"`
+		Opens string          `doc:"What it opens"                      json:"opens"`
+		Max   access.Duration `doc:"The longest time it can stay open"  json:"max"`
 		Open  bool            `doc:"Whether it is open now"             json:"open"`
 		Until time.Time       `doc:"The end, if it is open and has one" json:"until,omitzero"`
 	}
