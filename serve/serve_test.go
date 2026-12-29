@@ -447,12 +447,13 @@ func drawAnswerer(t *rapid.T, m *model, l access.Level) int {
 	return rapid.SampledFrom(able).Draw(t, "able person")
 }
 
-// drawOpen is mostly a place that a person opened, if there is one.
+// drawOpen is mostly a place that a person opened, or may have opened, if there
+// is one.
 func drawOpen(t *rapid.T, m *model) (place, bool) {
 	open := slices.DeleteFunc(m.places(), func(p place) bool {
 		_, ok := m.approved[p]
 
-		return !ok
+		return !ok && !m.suspect[p]
 	})
 	if len(open) == 0 || rapid.IntRange(0, 3).Draw(t, "any place") == 0 {
 		return rapid.SampledFrom(m.places()).Draw(t, "place"), false
@@ -706,7 +707,7 @@ func (m *model) open(t *rapid.T, person int, a *asked) {
 	}
 }
 
-func (m *model) approve(t *rapid.T) { //nolint:gocyclo // one case per rule
+func (m *model) approve(t *rapid.T) {
 	a := drawAsked(t, m)
 	person := drawAnswerer(t, m, a.level)
 
@@ -714,6 +715,10 @@ func (m *model) approve(t *rapid.T) { //nolint:gocyclo // one case per rule
 		m.open(t, person, a)
 	}
 
+	m.approveAs(t, a, person)
+}
+
+func (m *model) approveAs(t *rapid.T, a *asked, person int) { //nolint:gocyclo // one case per rule
 	saw, hasSeen := m.tabs[tab{person, a.id}]
 	offer, offered := m.rights[a.device].request[a.level]
 	length := rapid.SampledFrom([]time.Duration{
@@ -820,6 +825,51 @@ func (m *model) approve(t *rapid.T) { //nolint:gocyclo // one case per rule
 	m.suspect[p] = true
 }
 
+// halfOpen has an approval fail so that nobody can say what is open, and then
+// takes the offer away. Chance rarely does all of that.
+func (m *model) halfOpen(t *rapid.T) {
+	a := drawAsked(t, m)
+	offer, offered := m.rights[a.device].request[a.level]
+	p := place{a.device, offer.Attr}
+
+	m.repairTailscale(t)
+
+	for _, method := range []string{http.MethodGet, http.MethodDelete} {
+		m.broken[method] = true
+		m.tail.Refuse(method, tailscaletest.PlanRefusal)
+	}
+
+	person := drawAnswerer(t, m, a.level)
+	m.open(t, person, a)
+	m.approveAs(t, a, person)
+	m.repairTailscale(t)
+
+	if !offered || !m.suspect[p] {
+		return
+	}
+
+	m.reached["half open"]++
+	m.set(a.device, rights{approve: m.rights[a.device].approve}, m.approves(a.device))
+
+	if rapid.Bool().Draw(t, "much later") {
+		m.leave()
+		pass(t, time.Hour, 3)
+	}
+
+	m.index(t)
+	m.closeAs(t, p, drawAnswerer(t, m, a.level))
+}
+
+// approves is the grant of a device that may ask for nothing.
+func (m *model) approves(device int) []tailcfg.RawMessage {
+	var values []tailcfg.RawMessage
+	for _, l := range m.rights[device].approve {
+		values = append(values, tailcfg.RawMessage(fmt.Sprintf(`{"approve":[%q]}`, l)))
+	}
+
+	return values
+}
+
 // logged checks the last line about an answer: device, level and person.
 func (m *model) logged(t *rapid.T, message, more string, device int, l access.Level, person int) {
 	m.log.mu.Lock()
@@ -850,9 +900,12 @@ func (m *model) deny(t *rapid.T) {
 
 func (m *model) close(t *rapid.T) {
 	p, _ := drawOpen(t, m)
-	level, known := m.levelOf(p)
-	person := drawAnswerer(t, m, level)
+	level, _ := m.levelOf(p)
+	m.closeAs(t, p, drawAnswerer(t, m, level))
+}
 
+func (m *model) closeAs(t *rapid.T, p place, person int) {
+	level, known := m.levelOf(p)
 	may := known && m.mayAnswer(person, level)
 	_, offered := m.rights[p.device].request[level]
 
@@ -1474,6 +1527,7 @@ func TestNothingOpensWithoutARight(t *testing.T) {
 				"approve too":  m.approve,
 				"approve also": m.approve,
 				"open":         func(t *rapid.T) { m.open(t, drawPerson(t, m), drawAsked(t, m)) },
+				"half open":    m.halfOpen,
 				"deny":         m.deny,
 				"close":        m.close,
 				"remove":       m.remove,
