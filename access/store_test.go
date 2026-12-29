@@ -364,6 +364,26 @@ func TestApproveFails(t *testing.T) {
 	}
 }
 
+// The time that a lost answer costs must not be the time that the undo needs.
+func TestApproveIsUndoneWhenTheAnswerIsLost(t *testing.T) {
+	for _, method := range []string{http.MethodPost, http.MethodGet} {
+		t.Run(method, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newFixture(t)
+				r := f.ask(t)
+				f.api.Lose(method, true)
+
+				_, err := f.Decide(t.Context(), r.ID, ada, half)
+
+				var failed *OpenError
+				require.ErrorAs(t, err, &failed)
+				require.False(t, f.isSet())
+				require.False(t, failed.MayBeOpen)
+			})
+		})
+	}
+}
+
 // A phone that goes to sleep right after the tap must not leave half an answer.
 func TestApproveOutlivesItsRequest(t *testing.T) {
 	f := newFixture(t)
