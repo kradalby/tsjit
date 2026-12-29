@@ -159,7 +159,6 @@ type reading struct {
 	at      time.Time
 	changed <-chan struct{}
 	on      map[tailcfg.StableNodeID]map[access.Attribute]time.Time
-	failed  bool
 }
 
 func (r *reading) isOld() bool {
@@ -237,7 +236,10 @@ func (s *server) open(ctx context.Context, c policy.Caller, last *reading) ([]op
 		return nil, true
 	}
 
-	var open []openAccess
+	var (
+		open   []openAccess
+		failed []tailcfg.StableNodeID
+	)
 
 	for _, o := range closable {
 		on, ok := last.on[o.Device.ID]
@@ -245,7 +247,7 @@ func (s *server) open(ctx context.Context, c policy.Caller, last *reading) ([]op
 			if on, err = s.Store.Open(ctx, o.Device); err != nil {
 				s.Log.ErrorContext(ctx, "page: listing open access", "device", o.Device.Name, "err", err)
 
-				last.failed = true
+				failed = append(failed, o.Device.ID)
 			}
 
 			last.on[o.Device.ID] = on
@@ -262,7 +264,12 @@ func (s *server) open(ctx context.Context, c policy.Caller, last *reading) ([]op
 			cmp.Compare(a.Device.ID, b.Device.ID), cmp.Compare(a.Offer.Attr, b.Offer.Attr))
 	})
 
-	return open, last.failed
+	// The next look asks again.
+	for _, id := range failed {
+		delete(last.on, id)
+	}
+
+	return open, len(failed) > 0
 }
 
 // find returns the request in the path if the caller may answer it, or

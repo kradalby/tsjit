@@ -894,6 +894,21 @@ func TestIndexStreamDoesNotWaitForTailscale(t *testing.T) {
 	})
 }
 
+func TestOpenStreamAfterTailscaleFailed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		f.api.Set("nBox", "custom:jitDeploy", tailscaletest.Attribute{Value: true, Expiry: time.Now().Add(time.Hour)})
+		f.api.Refuse(http.MethodGet, "down")
+
+		hears := f.attend(t)
+		hears("may be too short")
+
+		f.api.Refuse(http.MethodGet, "")
+		time.Sleep(refresh) //nolint:forbidigo // the bubble's clock
+		hears("Close now")
+	})
+}
+
 // What waits for Tailscale must not say more once the right is gone.
 func TestOpenStreamChecksRights(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
