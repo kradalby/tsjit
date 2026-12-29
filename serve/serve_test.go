@@ -32,8 +32,9 @@ import (
 
 const (
 	host = "tsjit." + tailscaletest.Domain
-	// secret is in every reason, to find it where it must not be.
-	secret = "zqxj"
+	// secret is in every reason, to find it where it must not be. No request ID
+	// can hold it by chance.
+	secret = "SECRET"
 	// refresh is how old an open page can be after only time or the policy
 	// changed something.
 	refresh = 15 * time.Second
