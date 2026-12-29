@@ -1709,7 +1709,7 @@ func TestAtTheSameTime(t *testing.T) {
 
 			id = first.ID
 
-			for _, kind := range rapid.SampledFrom([][]string{{}, {}, {"deny"}, {"approve"}, {"approve", "close"}, {"approve", "take offer"}}).Draw(rt, "before") {
+			for _, kind := range rapid.SampledFrom([][]string{{}, {}, {"deny"}, {"approve"}, {"approve", "close"}, {"approve", "close"}, {"approve", "take offer"}}).Draw(rt, "before") {
 				one(kind, 3)
 			}
 
@@ -1733,7 +1733,9 @@ func TestAtTheSameTime(t *testing.T) {
 			// Chance rarely takes a right from somebody whose answer waits for
 			// another one to finish.
 			script := len(operations) > 2 && rapid.Bool().Draw(rt, "script")
-			if script && w.state == access.StateEnded {
+			fresh := script && w.state == access.StateEnded
+
+			if fresh {
 				// Or approves what one ask made while another ask still reads.
 				operations[0], operations[1] = operation{kind: "ask"}, operation{kind: "ask"}
 				operations[2] = operation{kind: "approve new", person: 4}
@@ -1759,6 +1761,14 @@ func TestAtTheSameTime(t *testing.T) {
 				d := &delays{}
 				for range 4 {
 					d.left = append(d.left, moments("takes")+time.Duration(i+1)*100)
+				}
+
+				if fresh && i < 3 {
+					// The first reads at once, and hears of it after the others.
+					d.left = []time.Duration{0, 0}
+					if i == 0 {
+						d.left[1] = 5 * time.Second
+					}
 				}
 
 				ctx := context.WithValue(m.ctx, delaysKey{}, d)
