@@ -134,7 +134,6 @@ type watch struct {
 type waiter struct {
 	asked *asked
 	until time.Time
-	state access.State
 	done  chan struct{}
 	code  int
 	body  string
@@ -1019,6 +1018,7 @@ func (m *model) isAnswer(t *rapid.T, a *asked, state access.State, device, statu
 	require.NoError(t, json.Unmarshal([]byte(body), &got))
 	require.Equal(t, state, got.State)
 	require.Equal(t, a.level, got.Level)
+	require.Equal(t, a.id, got.ID)
 }
 
 // waiting counts the calls of a device that wait.
@@ -1045,7 +1045,7 @@ func (m *model) wait(t *rapid.T) {
 
 	for range rapid.SampledFrom([]int{1, 1, 5, 15}).Draw(t, "calls") {
 		waiting := m.waiting(a.device)
-		w := &waiter{asked: a, until: time.Now().Add(patience), state: access.StateWaiting, done: make(chan struct{})}
+		w := &waiter{asked: a, until: time.Now().Add(patience), done: make(chan struct{})}
 		r := m.request(m.ctx, a.device, http.MethodGet, "/v1/requests/"+string(a.id)+"?wait="+patience.String(), "", "")
 		h := m.h.API
 
@@ -1389,13 +1389,14 @@ func (m *model) check(t *rapid.T) {
 		case <-w.done:
 			require.True(t, over, "the wait ended with %d %s", w.code, w.body)
 
-			if !time.Now().Before(w.until) && w.asked.now() != access.StateWaiting {
-				// It ended somewhere on the way here.
-				return true
+			state := w.asked.now()
+			if !time.Now().Before(w.until) && strings.Contains(w.body, `"state":"waiting"`) {
+				// The patience ended first, somewhere on the way here.
+				state = access.StateWaiting
 			}
 
 			m.reached["waited"]++
-			m.isAnswer(t, w.asked, w.asked.now(), w.asked.device, w.code, w.body)
+			m.isAnswer(t, w.asked, state, w.asked.device, w.code, w.body)
 		default:
 			require.False(t, over, "still waits for %#v", w.asked)
 		}
