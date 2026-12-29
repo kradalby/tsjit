@@ -141,12 +141,16 @@ with subtest("a stop lets an answer finish that Tailscale has"):
     person.succeed(
         f"curl -s -d for=30m -d offer={offer} {page}{path} >/dev/null 2>&1 &"
     )
+    # The approval has reached Tailscale, which has not read it yet.
+    person.wait_until_succeeds(
+        "ss -Htn state established 'sport = :8080' | awk '$1 > 0' | grep .", timeout=20
+    )
     # Longer than the web server waits for its connections.
-    server.succeed("sleep 1; systemctl stop --no-block tsjit; sleep 8")
+    server.succeed("systemctl stop --no-block tsjit; sleep 8")
     person.succeed("systemctl kill -s CONT fake-tailscale")
     # A unit that is still stopping is not active either.
     server.wait_until_succeeds(
-        "systemctl is-active tsjit | grep -x inactive", timeout=60
+        "systemctl show -P ActiveState tsjit | grep -x inactive", timeout=60
     )
     server.succeed(
         f"journalctl -u tsjit | grep 'answer=approve request={request['id']}'"
