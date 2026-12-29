@@ -453,6 +453,22 @@ func TestIndex(t *testing.T) {
 	require.Contains(t, body, "cannot read")
 }
 
+// What waits must be there also when Tailscale does not answer.
+func TestIndexDoesNotWaitForTailscale(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		f.ask(t, "Deploy")
+		f.api.Lose(http.MethodGet, true)
+
+		start := time.Now()
+		body := f.get(t, phone, "/").Body.String()
+
+		require.Less(t, time.Since(start), 30*time.Second)
+		require.Contains(t, body, "box asks for")
+		require.Contains(t, body, "cannot read")
+	})
+}
+
 func TestClose(t *testing.T) {
 	f := newFixture(t)
 	path := f.ask(t, "Deploy the page")
