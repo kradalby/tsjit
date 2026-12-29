@@ -406,6 +406,10 @@ func TestTried(t *testing.T) {
 
 				time.Sleep(30 * time.Minute) //nolint:forbidigo // the bubble's clock
 				require.Len(t, f.Tried(), tt.after)
+
+				f.api.Refuse(http.MethodDelete, "")
+				require.NoError(t, f.Close(t.Context(), box, "deploy", deploy.Attr, ada))
+				require.Empty(t, f.Tried())
 			})
 		})
 	}
