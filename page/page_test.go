@@ -827,6 +827,19 @@ func TestIndexStream(t *testing.T) {
 	require.NotContains(t, next(t, events).data, path)
 }
 
+// attentiveBrowser passes on what it hears while the stream goes on.
+type attentiveBrowser struct {
+	*httptest.ResponseRecorder
+
+	heard chan string
+}
+
+func (b attentiveBrowser) Write(p []byte) (int, error) {
+	b.heard <- string(p)
+
+	return len(p), nil
+}
+
 // The list of what is open is live too, but does not ask Tailscale all the time.
 func TestOpenStream(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -839,15 +852,22 @@ func TestOpenStream(t *testing.T) {
 
 		r := httptest.NewRequestWithContext(ctx, http.MethodGet, "https://"+host+"/events/open", nil)
 		r.RemoteAddr = phone
-		w := httptest.NewRecorder()
+		w := attentiveBrowser{httptest.NewRecorder(), make(chan string, 1000)}
 
 		go f.ServeHTTP(w, r)
 
 		hears := func(want string) {
 			t.Helper()
 			synctest.Wait()
-			require.Contains(t, w.Body.String(), want)
-			w.Body.Reset()
+
+			got := ""
+			var gotSb864 strings.Builder
+			for len(w.heard) > 0 {
+				gotSb864.WriteString(<-w.heard)
+			}
+			got += gotSb864.String()
+
+			require.Contains(t, got, want)
 		}
 
 		hears("Nothing is open")
