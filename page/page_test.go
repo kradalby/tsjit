@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"html"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -312,6 +313,44 @@ func TestWhoMayNot(t *testing.T) {
 	require.Equal(t, http.StatusConflict, w.Code)
 	require.Contains(t, w.Body.String(), "no longer")
 	require.False(t, f.isSet())
+}
+
+// slowBody lets something happen after the headers came and before the form.
+type slowBody struct {
+	io.Reader
+
+	meanwhile func()
+}
+
+func (b *slowBody) Read(p []byte) (int, error) {
+	if b.meanwhile != nil {
+		b.meanwhile()
+		b.meanwhile = nil
+	}
+
+	return b.Reader.Read(p)
+}
+
+// A tap that takes its time does not keep a right that is gone.
+func TestRightLostDuringTheTap(t *testing.T) {
+	for name, answer := range map[string]url.Values{"approve": halfHour, "deny": deny} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			path := f.ask(t, "Deploy the page")
+
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "https://"+host+path, &slowBody{
+				Reader: strings.NewReader(answer.Encode()),
+				meanwhile: func() {
+					f.tailnet.Update(func(n *tailscaletest.Tailnet) { n.Peers[1].Caps = nil })
+				},
+			})
+			w := f.do(t, r, phone, "Content-Type", "application/x-www-form-urlencoded", "Sec-Fetch-Site", "same-origin")
+
+			require.Equal(t, http.StatusConflict, w.Code, w.Body.String())
+			require.False(t, f.isSet())
+			require.Len(t, f.store.Waiting(), 1)
+		})
+	}
 }
 
 func TestCrossSite(t *testing.T) {
