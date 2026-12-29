@@ -300,7 +300,10 @@ func (s *Store) add(
 
 	switch {
 	case isOpen && e != nil && e.Level == l:
-		return e.view(), false, nil
+		r := e.view()
+		r.Until = until
+
+		return r, false, nil
 	case isOpen:
 		return Request{Device: d, Level: l, Offer: offer, State: StateOpen, Until: until}, false, nil
 	default:
