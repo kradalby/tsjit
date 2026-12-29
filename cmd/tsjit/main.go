@@ -22,7 +22,7 @@ import (
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	err := run(ctx, os.Args[1:], os.Stderr)
+	err := run(ctx, os.Args[1:], os.Stdout, os.Stderr)
 
 	stop()
 
@@ -32,12 +32,12 @@ func main() {
 	}
 }
 
-func run(ctx context.Context, args []string, stderr io.Writer) error {
+func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	root := &ff.Command{
 		Name:        "tsjit",
 		Usage:       "tsjit <command>",
 		ShortHelp:   "just-in-time access for a tailnet",
-		Subcommands: []*ff.Command{newServeCmd(stderr)},
+		Subcommands: []*ff.Command{newServeCmd(stdout)},
 	}
 
 	err := root.ParseAndRun(ctx, args)
@@ -50,7 +50,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) error {
 	return err
 }
 
-func newServeCmd(stderr io.Writer) *ff.Command {
+func newServeCmd(stdout io.Writer) *ff.Command {
 	flags := ff.NewFlagSet("serve")
 	verbose := flags.BoolLong("verbose", "log the internals of tsnet")
 
@@ -65,7 +65,7 @@ func newServeCmd(stderr io.Writer) *ff.Command {
 				return err
 			}
 
-			log := slog.New(slog.NewTextHandler(stderr, nil))
+			log := slog.New(slog.NewTextHandler(stdout, nil))
 
 			return serve.Run(ctx, cfg, prometheus.DefaultRegisterer, log, *verbose)
 		},
