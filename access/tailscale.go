@@ -7,12 +7,18 @@ import (
 	"net/url"
 	"time"
 
+	"golang.org/x/oauth2"
+	"golang.org/x/oauth2/clientcredentials"
 	"tailscale.com/client/tailscale/v2"
 	"tailscale.com/tailcfg"
 )
 
 // maxComment is the API's limit.
 const maxComment = 200
+
+// loginTimeout is short, because the first login may take two tries, and all
+// of it comes off apiTimeout.
+const loginTimeout = 10 * time.Second
 
 // Attributes is the part of the Tailscale API that tsjit uses. Set takes the
 // end time as an argument, so no caller can leave it out.
@@ -49,11 +55,11 @@ func NewTailscale(cfg TailscaleConfig) (*Tailscale, error) {
 		}
 
 		// Another way to log in, such as workload identity, goes here.
-		c.Auth = &tailscale.OAuth{
+		c.Auth = &login{clientcredentials.Config{
 			ClientID:     cfg.ClientID,
 			ClientSecret: cfg.ClientSecret,
 			Scopes:       []string{"devices:posture_attributes"},
-		}
+		}}
 	}
 
 	if cfg.BaseURL != "" {
@@ -66,6 +72,20 @@ func NewTailscale(cfg TailscaleConfig) (*Tailscale, error) {
 	}
 
 	return &Tailscale{devices: c.Devices()}, nil
+}
+
+// login is tailscale.OAuth with a limit: that one waits for ever, whatever the
+// caller's context says. An answer would then never end.
+type login struct{ clientcredentials.Config }
+
+// HTTPClient implements tailscale.Auth.
+func (l *login) HTTPClient(orig *http.Client, baseURL string) *http.Client {
+	l.TokenURL = baseURL + "/api/v2/oauth/token"
+
+	c := l.Client(context.WithValue(context.Background(), oauth2.HTTPClient, &http.Client{Timeout: loginTimeout}))
+	c.Timeout = orig.Timeout
+
+	return c
 }
 
 // Set implements Attributes.
