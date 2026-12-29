@@ -660,3 +660,19 @@ func TestAskAfterAccessWasRemovedElsewhere(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, StateEnded, got.State)
 }
+
+// Someone gave the attribute another end in the admin console.
+func TestAskTellsTheEndThatTailscaleHas(t *testing.T) {
+	f := newFixture(t)
+	r := f.ask(t)
+
+	_, err := f.Decide(t.Context(), r.ID, ada, half)
+	require.NoError(t, err)
+
+	end := time.Now().Add(5 * time.Minute).Truncate(time.Second)
+	require.NoError(t, newTailscale(t, f.api).Set(t.Context(), box.ID, deploy.Attr, end, "shorter"))
+
+	again := f.ask(t)
+	require.Equal(t, StateOpen, again.State)
+	require.True(t, again.Until.Equal(end), "%s, not %s", again.Until, end)
+}
