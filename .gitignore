@@ -2,3 +2,5 @@
 /result-*
 .direnv/
 .envrc.local
+# rapid keeps the history of a failure there.
+testdata/rapid/
