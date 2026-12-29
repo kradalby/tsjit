@@ -313,6 +313,7 @@ func TestRefusals(t *testing.T) {
 			require.True(t, failed, "%v", viaTool)
 			require.InDelta(t, tt.status, viaTool["status"], 0)
 			require.Equal(t, got["code"], viaTool["code"])
+			require.Equal(t, got["message"], viaTool["message"])
 		})
 	}
 

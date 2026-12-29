@@ -33,7 +33,7 @@ in
     baseUrl = lib.mkOption {
       type = lib.types.str;
       example = "https://tsjit.example.ts.net";
-      description = "Where people find the page. Agents find the API on the same name, port 8443.";
+      description = "Where people find the page: the node's full MagicDNS name. Agents find the API on the same name, port 8443.";
     };
 
     listenAddr = lib.mkOption {
@@ -59,7 +59,7 @@ in
 
     authKeyFile = lib.mkOption {
       type = secretPath;
-      description = "Tailscale auth key, used for the first login. systemd reads it as root.";
+      description = "Tailscale auth key, used for the first login. The file must stay: systemd reads it as root at every start.";
     };
 
     environment = lib.mkOption {

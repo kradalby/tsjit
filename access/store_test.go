@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -58,10 +59,15 @@ type fixture struct {
 	log      bytes.Buffer
 	told     []Request
 	tell     error
+	// meanwhile, if set, happens while the approvers are told.
+	meanwhile func(Request)
 }
 
 func (f *fixture) Notify(_ context.Context, r Request) error {
 	f.told = append(f.told, r)
+	if f.meanwhile != nil {
+		f.meanwhile(r)
+	}
 
 	return f.tell
 }
@@ -143,6 +149,29 @@ func TestNotifyFailureKeepsTheRequest(t *testing.T) {
 	got, err := f.Get(r.ID)
 	require.NoError(t, err)
 	require.Equal(t, StateWaiting, got.State)
+}
+
+// The page has the request before Discord does.
+func TestAnswerWhileTheApproversAreTold(t *testing.T) {
+	for want, tt := range map[State]struct {
+		answer Decision
+		err    error
+	}{
+		StateOpen:   {answer: half},
+		StateDenied: {answer: Deny{}, err: ErrDenied},
+	} {
+		t.Run(string(want), func(t *testing.T) {
+			f := newFixture(t)
+			f.meanwhile = func(r Request) {
+				_, err := f.Decide(t.Context(), r.ID, ada, tt.answer)
+				require.NoError(t, err)
+			}
+
+			r, err := f.Ask(t.Context(), box, "deploy", "Deploy the page")
+			require.ErrorIs(t, err, tt.err)
+			require.Equal(t, want, r.State)
+		})
+	}
 }
 
 func TestApprove(t *testing.T) {
@@ -582,6 +611,62 @@ func TestClose(t *testing.T) {
 	require.NoError(t, f.Close(t.Context(), box, "deploy", deploy.Attr, grace))
 }
 
+// losable is a policy that takes the right to answer away.
+type losable struct {
+	Rights
+
+	lost atomic.Bool
+}
+
+func (l *losable) MayAnswer(ctx context.Context, by Person, level Level) error {
+	if l.lost.Load() {
+		return ErrNotAllowed
+	}
+
+	return l.Rights.MayAnswer(ctx, by, level)
+}
+
+// An answer that waits for another one counts only if the right to it is still
+// there when its turn comes.
+func TestRightLostInTheQueue(t *testing.T) {
+	for name, answer := range map[string]func(context.Context, *fixture, Request) error{
+		"answer": func(ctx context.Context, f *fixture, r Request) error {
+			_, err := f.Decide(ctx, r.ID, grace, Deny{})
+
+			return err
+		},
+		"close": func(ctx context.Context, f *fixture, r Request) error {
+			return f.Close(ctx, box, r.Level, r.Offer.Attr, grace)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newFixture(t)
+				first := f.ask(t)
+				second, err := f.Ask(t.Context(), box, "critical", "Reboot")
+				require.NoError(t, err)
+
+				rights := &losable{Rights: f.policy}
+				f.cfg.Rights = rights
+				f.api.Lose(http.MethodPost, true)
+
+				queued := make(chan error)
+
+				go func() { _, _ = f.Decide(t.Context(), first.ID, ada, half) }()
+
+				synctest.Wait()
+
+				go func() { queued <- answer(t.Context(), f, second) }()
+
+				synctest.Wait()
+
+				rights.lost.Store(true)
+				require.ErrorIs(t, <-queued, ErrNotAllowed)
+			})
+		})
+	}
+}
+
 func TestCloseWithoutTheRight(t *testing.T) {
 	f := newFixture(t)
 	r := f.ask(t)
@@ -660,11 +745,15 @@ func TestTailscaleErrors(t *testing.T) {
 		families, err := f.registry.Gather()
 		require.NoError(t, err)
 
+		got := -1.0
+
 		for _, m := range families {
 			if m.GetName() == "tsjit_tailscale_errors_total" {
-				require.InDelta(t, want, m.GetMetric()[0].GetCounter().GetValue(), 0)
+				got = m.GetMetric()[0].GetCounter().GetValue()
 			}
 		}
+
+		require.InDelta(t, want, got, 0)
 	}
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -813,6 +902,20 @@ func TestAskWhileAnotherAskIsApproved(t *testing.T) {
 	got, err := f.Get(first.ID)
 	require.NoError(t, err)
 	require.Equal(t, StateOpen, got.State, "open, so not over")
+}
+
+func TestAskWhileTheAccessIsClosed(t *testing.T) {
+	f := newFixture(t)
+	first := f.ask(t)
+
+	_, err := f.Decide(t.Context(), first.ID, ada, half)
+	require.NoError(t, err)
+
+	f.cfg.Attributes = &slowRead{Attributes: f.cfg.Attributes, then: func() {
+		require.NoError(t, f.Close(t.Context(), box, "deploy", deploy.Attr, ada))
+	}}
+
+	require.Equal(t, StateWaiting, f.ask(t).State)
 }
 
 // A level that moved to another attribute is asked for anew. What is open under
