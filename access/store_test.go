@@ -27,24 +27,25 @@ var (
 	half   = Approve{For: Duration(30 * time.Minute), Offer: deploy.Digest()}
 )
 
-// policyFake is what the policy gives box now. The tests change it.
+// policyFake is what the policy gives box now. The tests change it. Like the real
+// one, it answers only while its caller is there.
 type policyFake map[Level]Offer
 
-func (p policyFake) Offer(_ context.Context, _ Device, l Level) (Offer, error) {
+func (p policyFake) Offer(ctx context.Context, _ Device, l Level) (Offer, error) {
 	o, ok := p[l]
 	if !ok {
 		return Offer{}, ErrNotAllowed
 	}
 
-	return o, nil
+	return o, ctx.Err()
 }
 
-func (p policyFake) MayAnswer(_ context.Context, by Person, _ Level) error {
+func (p policyFake) MayAnswer(ctx context.Context, by Person, _ Level) error {
 	if by.ID == eve.ID {
 		return ErrNotAllowed
 	}
 
-	return nil
+	return ctx.Err()
 }
 
 type fixture struct {
@@ -523,13 +524,6 @@ func TestCloseWithoutTheRight(t *testing.T) {
 	require.True(t, f.isSet())
 }
 
-// impatientRights reads the policy only while its caller is there.
-type impatientRights struct{ Rights }
-
-func (r impatientRights) MayAnswer(ctx context.Context, by Person, l Level) error {
-	return errors.Join(ctx.Err(), r.Rights.MayAnswer(ctx, by, l))
-}
-
 // Like an approval: the phone may go to sleep right after the tap.
 func TestCloseOutlivesItsRequest(t *testing.T) {
 	f := newFixture(t)
@@ -538,7 +532,6 @@ func TestCloseOutlivesItsRequest(t *testing.T) {
 	_, err := f.Decide(t.Context(), r.ID, ada, half)
 	require.NoError(t, err)
 
-	f.cfg.Rights = impatientRights{f.cfg.Rights}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 

@@ -458,6 +458,10 @@ func (s *Store) Decide(ctx context.Context, id RequestID, by Person, answer Deci
 	s.answering <- struct{}{}
 	defer func() { <-s.answering }()
 
+	// The tap is done, whatever happens to the phone it came from.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), apiTimeout)
+	defer cancel()
+
 	approve, isApproval := answer.(Approve)
 
 	s.mu.Lock()
@@ -498,10 +502,6 @@ func (s *Store) Decide(ctx context.Context, id RequestID, by Person, answer Deci
 	state, until, name := StateDenied, time.Now().Add(denyFor), "deny"
 
 	if isApproval {
-		// The tap is done, whatever happens to the phone it came from.
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), apiTimeout)
-		defer cancel()
-
 		offer, err := s.cfg.Rights.Offer(ctx, r.Device, r.Level)
 		if err != nil {
 			return r, err
@@ -557,7 +557,8 @@ func (s *Store) reoffer(id RequestID, offer Offer) Request {
 
 // Stop returns when no answer is on its way to Tailscale, and lets none start
 // after that. The process must not end before: an answer that opened access
-// still has to confirm or undo it.
+// still has to confirm or undo it. Leave the tailnet first: the rights of the
+// answers that queue here cannot be checked then, so each is refused at once.
 func (s *Store) Stop() { s.answering <- struct{}{} }
 
 // open sets the attribute and trusts it only after reading it back.
