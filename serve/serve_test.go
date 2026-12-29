@@ -710,7 +710,8 @@ func (m *model) approve(t *rapid.T) { //nolint:gocyclo // one case per rule
 	p := place{a.device, offer.Attr}
 	start := time.Now()
 
-	if attr, on := m.isOn(p); on && m.broken["forget"] && attr.Expiry.Sub(start.Add(length)).Abs() <= time.Minute {
+	// tsjit allows a minute, and cuts its own end to a whole second.
+	if attr, on := m.isOn(p); on && m.broken["forget"] && attr.Expiry.Sub(start.Add(length)).Abs() <= time.Minute+time.Second {
 		t.Skip("what Tailscale forgets to set is there already")
 	}
 
