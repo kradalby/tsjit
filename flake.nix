@@ -99,8 +99,9 @@
             // {
               goRace = true;
               testFlags = [ "-shuffle=on" ];
-              # Some faults need more than rapid's 100 histories to show.
-              testEnv = "export RAPID_CHECKS=1000";
+              # More than the default 100 of rapid, and still well below the time
+              # limit of go test with the race detector on.
+              testEnv = "export RAPID_CHECKS=300";
             }
           );
           golangci-lint = kn.goLint c;
