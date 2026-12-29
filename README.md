@@ -69,7 +69,10 @@ shows that.
   other attribute.
 - A level is a name of at most 32 characters: `a-z`, `0-9` and `-`, first a
   letter.
-- `max` is from a minute to 12 hours.
+- `max` is from a minute to 12 hours. A person picks 30 minutes, 2 hours or 8
+  hours, as far as `max` allows, or `max` itself if it is under 30 minutes.
+- `opens` is what the person reads. Change it whenever you change what the gated
+  grant opens, and close what is open first: that gets the new grant at once.
 - Two levels of one device cannot share an attribute.
 - A value that tsjit does not fully understand refuses that caller everything.
 - A tagged device never approves, whatever its grant says. The device that asks
@@ -83,7 +86,7 @@ MCP server tells every client how to ask, when to show the link, and to wait.
 | Call                             | MCP tool          | Does                                               |
 | -------------------------------- | ----------------- | -------------------------------------------------- |
 | `GET /v1/levels`                 | `list_levels`     | what this device may ask for, and what is open now |
-| `POST /v1/requests`              | `request_access`  | asks, returns the state, and a link if it waits    |
+| `POST /v1/requests`              | `request_access`  | the state, and a link if the request has an ID     |
 | `GET /v1/requests/{id}?wait=12h` | `wait_for_access` | the state, at once or when somebody answers        |
 
 The tool waits 50 seconds at most, and then the agent calls it again.
@@ -105,7 +108,8 @@ $ curl -s https://tsjit.example.ts.net:8443/v1/requests --json '{"level": "deplo
 - When the policy drops an offer, what is open under it stays open until its end
   time. The page still lists it for who may approve that level, until tsjit
   restarts: then nothing says which level it was. To close it after that, remove
-  the attribute in the Tailscale admin console.
+  the attribute in the Tailscale admin console. If another level has the
+  attribute now, who may approve that one closes it instead.
 - Tailscale removes an attribute within a few minutes after its end time.
 - The reason comes from an agent and is not checked. It goes to Tailscale's
   audit log after the approver's name, cut at 200 characters, but not to Discord
@@ -119,9 +123,12 @@ $ curl -s https://tsjit.example.ts.net:8443/v1/requests --json '{"level": "deplo
 `devices:posture_attributes` and nothing else. The Discord webhook is required.
 All settings are in `config/config.go`.
 
-The auth key is only for the first login, so make it single-use. After that the
-node's key is in `/var/lib/tsjit`. Without that directory, tsjit needs a new auth
-key.
+HTTPS certificates must be on in the tailnet, and `baseUrl` is the node's full
+MagicDNS name, such as `https://tsjit.example.ts.net`.
+
+The auth key is only for the first login, so make it single-use. Keep its file:
+every start reads it. After the login the node's key is in `/var/lib/tsjit`.
+Without that directory, tsjit needs a new auth key.
 
 `/metrics` and `/debug` are on the tailnet, behind the grant
 `kradalby.no/cap/ops` of [kra/web](https://github.com/kradalby/kra/tree/main/web).

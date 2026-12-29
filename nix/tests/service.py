@@ -177,7 +177,7 @@ with subtest("a right that the policy takes away is gone at the tap"):
         f"curl -s {api}/v1/levels | grep '\"levels\":\\[\\]'", timeout=60
     )
     person.wait_until_succeeds(
-        f"curl -s -d for=30m {page}{path} | grep 'no longer allows'", timeout=60
+        f"curl -s -d for=30m -d offer={offer} {page}{path} | grep 'no longer allows'", timeout=60
     )
     set_policy(approve=False)
     person.wait_until_succeeds(
