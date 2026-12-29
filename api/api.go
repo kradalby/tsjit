@@ -151,6 +151,9 @@ func New(cfg Config) (http.Handler, error) {
 
 	// These have huma's own body.
 	invalid := []int{http.StatusUnprocessableEntity}
+	badBody := []int{
+		http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnsupportedMediaType, http.StatusUnprocessableEntity,
+	}
 
 	huma.Register(api, mcp.WithTool(huma.Operation{
 		OperationID: "list_levels", Method: http.MethodGet, Path: "/v1/levels",
@@ -160,7 +163,7 @@ func New(cfg Config) (http.Handler, error) {
 	huma.Register(api, mcp.WithTool(huma.Operation{
 		OperationID: "request_access", Method: http.MethodPost, Path: "/v1/requests", MaxBodyBytes: maxBody,
 		Summary: "Ask a person for access. While the state is waiting, the user must open the link to answer.",
-		Errors:  append(invalid, http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnsupportedMediaType), Responses: refusals(api, http.StatusForbidden, http.StatusConflict, http.StatusBadGateway),
+		Errors:  badBody, Responses: refusals(api, http.StatusForbidden, http.StatusConflict, http.StatusBadGateway),
 	}), s.request)
 	huma.Register(api, huma.Operation{
 		OperationID: "get_request", Method: http.MethodGet, Path: "/v1/requests/{id}",

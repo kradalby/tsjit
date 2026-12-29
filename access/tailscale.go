@@ -104,7 +104,7 @@ func (t impatient) RoundTrip(r *http.Request) (*http.Response, error) {
 	go func() {
 		defer close(done)
 
-		resp, err = t.RoundTripper.RoundTrip(r)
+		resp, err = t.RoundTripper.RoundTrip(r) //nolint:bodyclose // the caller does, or else the end of its context
 	}()
 
 	select {
