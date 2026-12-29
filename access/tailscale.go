@@ -153,8 +153,11 @@ func (t *Tailscale) Get(ctx context.Context, d tailcfg.StableNodeID) (map[Attrib
 
 	for key, value := range res.Attributes {
 		var a Attribute
-		if a.UnmarshalText([]byte(key)) == nil && value == true {
-			on[a] = res.Expiries[key].Time
+
+		// Tailscale needs a moment to remove one that has ended.
+		until := res.Expiries[key].Time
+		if a.UnmarshalText([]byte(key)) == nil && value == true && (until.IsZero() || time.Now().Before(until)) {
+			on[a] = until
 		}
 	}
 

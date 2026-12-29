@@ -607,7 +607,7 @@ func (s *Store) remove(ctx context.Context, d Device, a Attribute) error {
 	call, cancel = context.WithTimeout(context.WithoutCancel(ctx), apiTimeout)
 	defer cancel()
 
-	on, readErr := s.Open(call, d)
+	on, readErr := s.cfg.Attributes.Get(call, d.ID)
 	if readErr != nil {
 		return fmt.Errorf("%w: %w", ErrUnclear, err)
 	}
@@ -638,20 +638,12 @@ func (s *Store) confirm(ctx context.Context, r Request, until time.Time) error {
 // Open returns the attributes of tsjit that are on now. A zero time has no end.
 func (s *Store) Open(ctx context.Context, d Device) (map[Attribute]time.Time, error) {
 	on, err := s.cfg.Attributes.Get(ctx, d.ID)
-	if err != nil {
+	// A caller that left is no failure of Tailscale.
+	if err != nil && !errors.Is(ctx.Err(), context.Canceled) {
 		s.metrics.tailscaleErrors.Inc()
-
-		return nil, err
 	}
 
-	for a, until := range on {
-		// Tailscale needs a moment to remove them.
-		if !until.IsZero() && !time.Now().Before(until) {
-			delete(on, a)
-		}
-	}
-
-	return on, nil
+	return on, err
 }
 
 // end marks what opened an attribute as over. The caller holds mu.

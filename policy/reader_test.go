@@ -117,8 +117,17 @@ func TestMayAnswer(t *testing.T) {
 }
 
 func TestAskers(t *testing.T) {
-	got, err := newReader(t, tailnet()).Askers(t.Context())
+	n := tailnet()
+	r := newReader(t, n)
+
+	got, err := r.Askers(t.Context())
 	require.NoError(t, err)
 	require.Len(t, got, 1)
 	require.Equal(t, "box", got[0].Device.Name)
+
+	// One that cannot be looked up may ask for something too.
+	n.Peers[4].Err = errors.New("no answer")
+	got, err = r.Askers(t.Context())
+	require.ErrorContains(t, err, "no answer")
+	require.Len(t, got, 1)
 }

@@ -3,6 +3,7 @@ package policy
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/netip"
@@ -132,29 +133,37 @@ func (r *Reader) MayAnswer(ctx context.Context, p access.Person, l access.Level)
 	return nil
 }
 
-// Askers returns the devices that may ask for anything, by name.
+// Askers returns the devices that may ask for anything, by name. With an error
+// it returns those that it could look up.
 func (r *Reader) Askers(ctx context.Context) ([]Caller, error) {
 	st, err := r.Status(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("listing devices: %w", err)
 	}
 
-	var askers []Caller
+	var (
+		askers []Caller
+		errs   []error
+	)
 
 	for _, p := range st.Peer {
 		if len(p.TailscaleIPs) == 0 {
 			continue
 		}
 
-		// One device with a broken grant must not hide the others. Identify
-		// has logged it.
 		c, err := r.Identify(ctx, p.TailscaleIPs[0].String())
-		if err == nil && len(c.Request) > 0 {
+
+		switch {
+		case errors.Is(err, ErrMalformed):
+			// It may ask for nothing. Identify has logged it.
+		case err != nil:
+			errs = append(errs, err)
+		case len(c.Request) > 0:
 			askers = append(askers, c)
 		}
 	}
 
 	slices.SortFunc(askers, func(a, b Caller) int { return strings.Compare(a.Device.Name, b.Device.Name) })
 
-	return askers, nil
+	return askers, errors.Join(errs...)
 }

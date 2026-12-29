@@ -27,6 +27,8 @@ type Peer struct {
 	UserID tailcfg.UserID
 	User   string
 	Caps   tailcfg.PeerCapMap
+	// Err, if set, is the answer to who it is.
+	Err error
 }
 
 // Tailnet answers as the local tailscaled of a node named tsjit does.
@@ -65,6 +67,10 @@ func (n *Tailnet) WhoIs(_ context.Context, addr string) (*apitype.WhoIsResponse,
 	}
 
 	p := n.Peers[i]
+	if p.Err != nil {
+		return nil, p.Err
+	}
+
 	who := &apitype.WhoIsResponse{
 		Node:        &tailcfg.Node{StableID: p.ID, Name: p.Name + "." + Domain + ".", ComputedName: p.Name, Tags: p.Tags, User: p.UserID},
 		UserProfile: &tailcfg.UserProfile{ID: p.UserID, DisplayName: p.User, LoginName: p.User + "@example.com"},

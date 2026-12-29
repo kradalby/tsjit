@@ -180,12 +180,10 @@ type openAccess struct {
 
 // closable lists what the caller may close, if it is open. An attribute has the
 // level that the policy gives it now. One that the policy no longer offers keeps
-// the level that it was opened for, which a restart forgets.
+// the level that it was opened for, which a restart forgets. With an error the
+// list may be too short.
 func (s *server) closable(ctx context.Context, c policy.Caller) ([]openAccess, error) {
 	askers, err := s.Policy.Askers(ctx)
-	if err != nil {
-		return nil, err
-	}
 
 	type key struct {
 		device tailcfg.StableNodeID
@@ -213,7 +211,7 @@ func (s *server) closable(ctx context.Context, c policy.Caller) ([]openAccess, e
 		}
 	}
 
-	return closable, nil
+	return closable, err
 }
 
 // open lists what the caller may close now, and whether something is missing. It
@@ -229,25 +227,21 @@ func (s *server) open(ctx context.Context, c policy.Caller, last *reading) ([]op
 		}
 	}
 
-	closable, err := s.closable(ctx, c)
-	if err != nil {
-		s.Log.ErrorContext(ctx, "page: listing devices", "err", err)
+	closable, failed := s.closable(ctx, c)
 
-		return nil, true
-	}
-
-	var (
-		open   []openAccess
-		failed []tailcfg.StableNodeID
-	)
+	var open []openAccess
 
 	for _, o := range closable {
-		on, ok := last.on[o.Device.ID]
-		if !ok {
-			if on, err = s.Store.Open(ctx, o.Device); err != nil {
-				s.Log.ErrorContext(ctx, "page: listing open access", "device", o.Device.Name, "err", err)
+		// Without an answer, the next look asks again.
+		on := last.on[o.Device.ID]
+		if on == nil {
+			err := ctx.Err()
+			if err == nil {
+				on, err = s.Store.Open(ctx, o.Device)
+			}
 
-				failed = append(failed, o.Device.ID)
+			if err != nil {
+				failed = errors.Join(failed, fmt.Errorf("%s: %w", o.Device.Name, err))
 			}
 
 			last.on[o.Device.ID] = on
@@ -264,12 +258,11 @@ func (s *server) open(ctx context.Context, c policy.Caller, last *reading) ([]op
 			cmp.Compare(a.Device.ID, b.Device.ID), cmp.Compare(a.Offer.Attr, b.Offer.Attr))
 	})
 
-	// The next look asks again.
-	for _, id := range failed {
-		delete(last.on, id)
+	if failed != nil && !errors.Is(ctx.Err(), context.Canceled) {
+		s.Log.ErrorContext(ctx, "page: listing open access", "err", failed)
 	}
 
-	return open, len(failed) > 0
+	return open, failed != nil
 }
 
 // find returns the request in the path if the caller may answer it, or
@@ -400,17 +393,17 @@ func explain(err error) (int, string) {
 
 func (s *server) close(w http.ResponseWriter, r *http.Request, c policy.Caller) {
 	closable, err := s.closable(r.Context(), c)
-	if err != nil {
-		s.showIndex(w, r, c, http.StatusBadGateway, "The list of devices is not available, so this is still open.")
-
-		return
-	}
-
 	device, attr := r.PostFormValue("device"), r.PostFormValue("attr")
 
 	i := slices.IndexFunc(closable, func(o openAccess) bool {
 		return string(o.Device.ID) == device && string(o.Offer.Attr) == attr
 	})
+	if i < 0 && err != nil {
+		s.showIndex(w, r, c, http.StatusBadGateway, "tsjit cannot read the list of devices now, so it closed nothing.")
+
+		return
+	}
+
 	if i < 0 {
 		s.problem(w, r, c, http.StatusNotFound, "tsjit knows no such access that you may close. If it is still open, "+
 			"it ends by itself, or you can remove the attribute in the Tailscale admin console.")

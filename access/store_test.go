@@ -51,11 +51,12 @@ func (p policyFake) MayAnswer(ctx context.Context, by Person, _ Level) error {
 type fixture struct {
 	*Store
 
-	api    *tailscaletest.API
-	policy policyFake
-	log    bytes.Buffer
-	told   []Request
-	tell   error
+	api      *tailscaletest.API
+	policy   policyFake
+	registry *prometheus.Registry
+	log      bytes.Buffer
+	told     []Request
+	tell     error
 }
 
 func (f *fixture) Notify(_ context.Context, r Request) error {
@@ -67,7 +68,7 @@ func (f *fixture) Notify(_ context.Context, r Request) error {
 func newFixture(t testing.TB) *fixture {
 	t.Helper()
 
-	f := &fixture{api: &tailscaletest.API{}, policy: policyFake{"deploy": deploy, "critical": {
+	f := &fixture{api: &tailscaletest.API{}, registry: prometheus.NewRegistry(), policy: policyFake{"deploy": deploy, "critical": {
 		Attr: "custom:jitCritical", Opens: "KVMs", Max: Duration(2 * time.Hour),
 	}}}
 
@@ -77,7 +78,7 @@ func newFixture(t testing.TB) *fixture {
 		Attributes: newTailscale(t, f.api),
 		Rights:     f.policy,
 		Notifier:   f,
-		Registerer: prometheus.NewRegistry(),
+		Registerer: f.registry,
 		Log:        slog.New(slog.NewTextHandler(&f.log, nil)),
 	})
 	require.NoError(t, err)
@@ -577,6 +578,40 @@ func TestLog(t *testing.T) {
 	f.api.Refuse(http.MethodDelete, "")
 	require.NoError(t, f.Close(t.Context(), box, "deploy", deploy.Attr, grace))
 	logs("access closed", "person=Grace")
+}
+
+// What failed counts once, unless the caller did not wait for it.
+func TestTailscaleErrors(t *testing.T) {
+	f := newFixture(t)
+	f.api.Refuse(http.MethodGet, "down")
+	f.api.Refuse(http.MethodDelete, "down")
+
+	counts := func(want float64) {
+		t.Helper()
+
+		families, err := f.registry.Gather()
+		require.NoError(t, err)
+
+		for _, m := range families {
+			if m.GetName() == "tsjit_tailscale_errors_total" {
+				require.InDelta(t, want, m.GetMetric()[0].GetCounter().GetValue(), 0)
+			}
+		}
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	_, err := f.Open(ctx, box)
+	require.Error(t, err)
+	counts(0)
+
+	_, err = f.Open(t.Context(), box)
+	require.Error(t, err)
+	counts(1)
+
+	require.ErrorIs(t, f.Close(t.Context(), box, "deploy", deploy.Attr, ada), ErrUnclear)
+	counts(2)
 }
 
 // Every change that a page shows must wake it.

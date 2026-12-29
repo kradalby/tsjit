@@ -3,6 +3,7 @@ package page
 import (
 	"bufio"
 	"context"
+	"errors"
 	"html"
 	"io"
 	"log/slog"
@@ -559,19 +560,32 @@ func TestIndex(t *testing.T) {
 	require.Contains(t, body, "cannot read")
 }
 
+// After a restart only the policy says that this may be open.
+func TestDeviceThatCannotBeLookedUp(t *testing.T) {
+	f := newFixture(t)
+	f.api.Set("nBox", "custom:jitDeploy", tailscaletest.Attribute{Value: true, Expiry: time.Now().Add(time.Hour)})
+	f.tailnet.Update(func(n *tailscaletest.Tailnet) { n.Peers[0].Err = errors.New("no answer") })
+
+	require.Contains(t, f.get(t, phone, "/").Body.String(), "may be too short")
+	require.Equal(t, http.StatusBadGateway, f.post(t, phone, "/close", closeDeploy).Code)
+}
+
 // What waits must be there also when Tailscale does not answer.
 func TestIndexDoesNotWaitForTailscale(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newFixture(t)
 		f.ask(t, "Deploy")
 		f.api.Lose(http.MethodGet, true)
+		f.tailnet.Update(func(n *tailscaletest.Tailnet) { n.Peers[3].Caps = n.Peers[0].Caps })
 
+		before := f.reads.Load()
 		start := time.Now()
 		body := f.get(t, phone, "/").Body.String()
 
 		require.Less(t, time.Since(start), 30*time.Second)
 		require.Contains(t, body, "box asks for")
 		require.Contains(t, body, "cannot read")
+		require.EqualValues(t, 1, f.reads.Load()-before, "no time is left for the second device")
 	})
 }
 
