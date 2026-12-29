@@ -17,7 +17,8 @@ import (
 // Domain is the tailnet of every Tailnet.
 const Domain = "example.ts.net"
 
-// Peer is one device on a Tailnet, with what the policy grants it on tsjit.
+// Peer is one device on a Tailnet, with what the policy grants it on tsjit. One
+// without an address has left.
 type Peer struct {
 	Addr   string
 	ID     tailcfg.StableNodeID
@@ -102,6 +103,10 @@ func (n *Tailnet) Status(ctx context.Context) (*ipnstate.Status, error) {
 	st.Peer = map[key.NodePublic]*ipnstate.PeerStatus{}
 
 	for _, p := range n.Peers {
+		if p.Addr == "" {
+			continue
+		}
+
 		tags := views.SliceOf(p.Tags)
 		st.Peer[key.NewNode().Public()] = &ipnstate.PeerStatus{
 			ID: p.ID, HostName: p.Name, DNSName: p.Name + "." + Domain + ".",
