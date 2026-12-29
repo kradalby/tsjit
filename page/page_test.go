@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -1013,6 +1014,38 @@ func TestStreamHearsOfAChangeWhileItWrites(t *testing.T) {
 		cancel()
 		synctest.Wait()
 		require.Contains(t, w.Body.String(), "Denied by Grace")
+	})
+}
+
+// deafBrowser keeps the connection, but reads nothing from it.
+type deafBrowser struct{ net.Conn }
+
+func (deafBrowser) Header() http.Header { return http.Header{} }
+func (deafBrowser) WriteHeader(int)     {}
+func (deafBrowser) Flush()              {}
+
+func TestStreamEndsWhenTheBrowserDoesNotRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+host+f.ask(t, "Deploy the page")+"/events", nil)
+		r.RemoteAddr = phone
+
+		server, browser := net.Pipe()
+		defer browser.Close()
+
+		ended := make(chan struct{})
+
+		go func() {
+			defer close(ended)
+
+			f.ServeHTTP(deafBrowser{server}, r)
+		}()
+
+		select {
+		case <-ended:
+		case <-time.After(5 * time.Minute):
+			require.Fail(t, "it still waits for the browser")
+		}
 	})
 }
 

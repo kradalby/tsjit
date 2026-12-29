@@ -45,9 +45,6 @@ var errEnded = errors.New("the stream ended")
 // has. One that takes long does not hold up the others. It ends when one of them
 // says so or the caller's rights are gone.
 func (s *server) stream(w http.ResponseWriter, r *http.Request, shows ...show) {
-	// A stream outlives the server's deadline for an answer.
-	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
-
 	w.Header().Set("Content-Type", "text/event-stream")
 
 	seen := r.URL.Query()["seen"]
@@ -79,11 +76,16 @@ func (e *events) send(out string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
+	// A stream outlives the server's deadline for an answer, but not a browser
+	// that stops reading. The next event comes before this deadline.
+	c := http.NewResponseController(e.w)
+	_ = c.SetWriteDeadline(time.Now().Add(2 * refresh))
+
 	if _, err := e.w.Write([]byte(out)); err != nil {
 		return err
 	}
 
-	return http.NewResponseController(e.w).Flush()
+	return c.Flush()
 }
 
 func (s *server) follow(ctx context.Context, w *events, remoteAddr string, seen []string, show show) {
