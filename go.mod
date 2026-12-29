@@ -14,6 +14,7 @@ require (
 	github.com/prometheus/client_golang v1.25.0
 	github.com/stretchr/testify v1.12.1
 	golang.org/x/sync v0.25.0
+	pgregory.net/rapid v1.3.0
 	tailscale.com v1.106.8
 	tailscale.com/client/tailscale/v2 v2.10.1
 )
