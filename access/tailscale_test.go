@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -108,4 +109,28 @@ func TestNewTailscaleNeedsCredentials(t *testing.T) {
 
 	_, err = NewTailscale(TailscaleConfig{ClientID: "id", ClientSecret: "secret", BaseURL: "://"})
 	require.Error(t, err)
+}
+
+// The login has no caller whose time could run out. If it hangs, all answers
+// wait behind this one, and so does "Close now".
+func TestTailscaleLoginDoesNotHang(t *testing.T) {
+	was := http.DefaultTransport
+
+	defer func() { http.DefaultTransport = was }()
+
+	http.DefaultTransport = roundTrip(func(r *http.Request) (*http.Response, error) {
+		<-r.Context().Done()
+
+		return nil, r.Context().Err()
+	})
+
+	synctest.Test(t, func(t *testing.T) {
+		ts, err := NewTailscale(TailscaleConfig{ClientID: "id", ClientSecret: "secret"})
+		require.NoError(t, err)
+
+		start := time.Now()
+
+		require.Error(t, ts.Delete(t.Context(), "n1", "custom:jitDeploy"))
+		require.LessOrEqual(t, time.Since(start), apiTimeout)
+	})
 }
