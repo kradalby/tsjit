@@ -1519,6 +1519,8 @@ func (m *model) crash(t *rapid.T) {
 		p      place
 		length time.Duration
 		run    func()
+		// others are what the same close closes.
+		others []place
 		// works means that the first call does it all.
 		works = !slices.Contains(slices.Collect(maps.Values(m.broken)), true)
 	)
@@ -1537,8 +1539,9 @@ func (m *model) crash(t *rapid.T) {
 		}
 
 		for _, attr := range attrs {
-			if l, _ := m.levelOf(place{p.device, attr}); attr != p.attr && l == level {
-				works = false
+			also := place{p.device, attr}
+			if l, _ := m.levelOf(also); also != p && l == level {
+				others, works = append(others, also), false
 			}
 		}
 
@@ -1586,6 +1589,12 @@ func (m *model) crash(t *rapid.T) {
 	m.start(t)
 	m.took(p)
 
+	for _, p := range others {
+		if _, on := m.isOn(p); !on {
+			delete(m.approved, p)
+		}
+	}
+
 	if l.onWay != nil {
 		m.arrive(t, p, l.onWay, chosen)
 	}
@@ -1611,6 +1620,7 @@ func (m *model) arrive(t *rapid.T, p place, call *http.Request, chosen func(tail
 // took makes what Tailscale has the truth, after a crash.
 func (m *model) took(p place) {
 	delete(m.approved, p)
+	delete(m.suspect, p)
 
 	if attr, on := m.isOn(p); on {
 		m.approved[p] = attr.Expiry
