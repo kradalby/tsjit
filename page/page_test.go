@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -634,6 +635,42 @@ func TestIndexStream(t *testing.T) {
 
 	require.Equal(t, http.StatusSeeOther, f.post(t, tablet, path, deny).Code)
 	require.NotContains(t, next(t, events).data, path)
+}
+
+// busyBrowser lets something happen while it takes its first event.
+type busyBrowser struct {
+	*httptest.ResponseRecorder
+
+	meanwhile func()
+}
+
+func (b *busyBrowser) Flush() {
+	if meanwhile := b.meanwhile; meanwhile != nil {
+		b.meanwhile = nil
+		meanwhile()
+	}
+}
+
+func TestStreamHearsOfAChangeWhileItWrites(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		path := f.ask(t, "Deploy the page")
+
+		ctx, cancel := context.WithCancel(t.Context())
+		r := httptest.NewRequestWithContext(ctx, http.MethodGet, "https://"+host+path+"/events", nil)
+		r.RemoteAddr = phone
+		w := &busyBrowser{ResponseRecorder: httptest.NewRecorder(), meanwhile: func() {
+			require.Equal(t, http.StatusSeeOther, f.post(t, tablet, path, deny).Code)
+		}}
+
+		go f.ServeHTTP(w, r)
+
+		// No time passes, so this is not the regular look.
+		synctest.Wait()
+		cancel()
+		synctest.Wait()
+		require.Contains(t, w.Body.String(), "Denied by Grace")
+	})
 }
 
 // A right that is gone ends the stream, before it says more.
