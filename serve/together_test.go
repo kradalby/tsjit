@@ -200,10 +200,9 @@ func (w world) after(o operation) []world { //nolint:gocyclo,cyclop,funlen,gocog
 			w.state, w.by, w.runs, w.denies = access.StateDenied, o.user, false, true
 		}
 	case "close":
-		// To close what somebody else has just closed is fine, and so is to
-		// hear that it is gone.
+		// What the page still knew may be gone when the close has its turn.
 		can := may && (w.offered || w.tried)
-		if can == (o.got == no) && (!may || w.on) || o.got != no && w.busy != "" {
+		if o.got == no && can || o.got != no && (!may || !can && w.on || w.busy != "") {
 			return nil
 		}
 
