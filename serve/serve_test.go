@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -231,12 +232,16 @@ type model struct {
 
 	mute     bool
 	moves    int
-	notified int
+	notified atomic.Int32
 	reached  map[string]int
 }
 
-func (m *model) Notify(context.Context, access.Request) error {
-	m.notified++
+func (m *model) Notify(ctx context.Context, _ access.Request) error {
+	if d, ok := ctx.Value(delaysKey{}).(*delays); ok {
+		time.Sleep(d.next()) //nolint:forbidigo // synctest's clock
+	}
+
+	m.notified.Add(1)
 
 	if m.mute {
 		return errors.New("Discord is down")
@@ -581,7 +586,7 @@ func (m *model) ask(t *rapid.T) {
 	offer, offered := m.rights[device].request[level]
 	live := m.live(device, level)
 	p := place{device, offer.Attr}
-	before, opener := m.notified, m.opener(p)
+	before, opener := m.notified.Load(), m.opener(p)
 
 	status, body := m.agent(t, device, http.MethodPost, "/v1/requests", "request_access",
 		map[string]any{"level": level, "reason": reason})
@@ -615,7 +620,7 @@ func (m *model) ask(t *rapid.T) {
 		live.addr = m.tailnet.Peers[device].Addr
 
 		require.Equal(t, live.id, got.ID, "one request at a time")
-		require.Equal(t, before, m.notified)
+		require.Equal(t, before, m.notified.Load())
 
 		return
 	}
@@ -625,7 +630,7 @@ func (m *model) ask(t *rapid.T) {
 
 		require.Equal(t, access.StateOpen, got.State)
 		require.True(t, attr.Expiry.Equal(got.Until), "%s %s", attr.Expiry, got.Until)
-		require.Equal(t, before, m.notified)
+		require.Equal(t, before, m.notified.Load())
 
 		// Whoever waits or looks hears of the same end.
 		if opener != nil && opener.level == level && !attr.Expiry.IsZero() && !attr.Expiry.Equal(opener.until) {
@@ -638,7 +643,7 @@ func (m *model) ask(t *rapid.T) {
 	}
 
 	require.Equal(t, access.StateWaiting, got.State)
-	require.Equal(t, before+1, m.notified, "people hear of it once, also when that fails")
+	require.Equal(t, before+1, m.notified.Load(), "people hear of it once, also when that fails")
 	m.endOpen(p)
 	m.told()
 	m.asked = append(m.asked, &asked{
@@ -2065,6 +2070,10 @@ func (w world) apply(o operation, user tailcfg.UserID) (string, world) { //nolin
 		w.again = access.StateWaiting
 
 		return string(access.StateWaiting), w
+	case "ask done":
+		return string(w.again), w
+	case "ask over":
+		return string(access.StateEnded), w
 	}
 
 	return yes, w
@@ -2083,6 +2092,24 @@ func (w world) explains(todo []operation, users func(int) tailcfg.UserID, end wo
 		}
 
 		got, next := w.apply(o, users(o.person))
+		left := slices.Delete(slices.Clone(todo), i, i+1)
+
+		// It answers when people have heard of it, with how it stands then.
+		if o.kind == "ask" && next.again != w.again {
+			for j := range left {
+				if left[j].kind == "ask done" {
+					left[j].kind = "ask over"
+				}
+			}
+
+			o.kind, o.start = "ask done", o.end
+			if next.explains(append(left, o), users, end) {
+				return true
+			}
+
+			continue
+		}
+
 		// To close what somebody else has just closed is fine, and so is to
 		// hear that it is gone.
 		if got != o.got {
@@ -2097,7 +2124,6 @@ func (w world) explains(todo []operation, users func(int) tailcfg.UserID, end wo
 			continue
 		}
 
-		left := slices.Delete(slices.Clone(todo), i, i+1)
 		if next.busy && !w.busy {
 			o.kind += " done"
 			left = append(left, o)
@@ -2204,12 +2230,15 @@ func drawDelays(t *rapid.T, i int, fresh bool) *delays {
 	switch {
 	case fresh && i == 0:
 		return &delays{left: []time.Duration{0, 5 * time.Second}}
+	case fresh && i == 1:
+		// People hear of it late.
+		return &delays{left: []time.Duration{0, 0, drawMoment(t, "tells")}}
 	case fresh:
 		return &delays{}
 	}
 
 	d := &delays{}
-	for range 4 {
+	for range 5 {
 		d.left = append(d.left, drawMoment(t, "takes")+time.Duration(i+1)*100)
 	}
 
