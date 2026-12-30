@@ -403,6 +403,14 @@ func (s *server) close(w http.ResponseWriter, r *http.Request, c policy.Caller) 
 	if err := s.Store.Close(r.Context(), o.Device, o.Level, o.Offer.Attr, c.Person); err != nil {
 		s.failed(r, c, o.Device, o.Level, err)
 
+		// Refused before Tailscale was asked, so nothing says that it is open.
+		if errors.Is(err, access.ErrNotAllowed) {
+			status, notice := explain(err)
+			s.problem(w, r, c, status, notice)
+
+			return
+		}
+
 		notice := "This is still open."
 		if errors.Is(err, access.ErrUnclear) {
 			notice = "tsjit cannot tell if this is closed. Look again in a minute."
