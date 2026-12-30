@@ -2340,7 +2340,8 @@ func TestAtTheSameTime(t *testing.T) {
 				// A tap is done, also if the phone leaves meanwhile.
 				isTap := slices.Contains([]string{"approve", "approve new", "deny", "close"}, o.kind)
 				leaves := isTap && rapid.Bool().Draw(rt, "phone leaves")
-				after := drawMoment(rt, "after")
+				// Later than the page has read the tap.
+				after := drawMoment(rt, "after") + 1
 
 				runs[i] = func() {
 					time.Sleep(start) //nolint:forbidigo // synctest's clock

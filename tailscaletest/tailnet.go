@@ -1,6 +1,7 @@
 package tailscaletest
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/netip"
@@ -48,12 +49,12 @@ func (n *Tailnet) Update(change func(*Tailnet)) {
 }
 
 // WhoIs returns the peer at an address, with or without a port.
-func (n *Tailnet) WhoIs(_ context.Context, addr string) (*apitype.WhoIsResponse, error) {
+func (n *Tailnet) WhoIs(ctx context.Context, addr string) (*apitype.WhoIsResponse, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 
-	if n.Err != nil {
-		return nil, n.Err
+	if err := cmp.Or(ctx.Err(), n.Err); err != nil {
+		return nil, err
 	}
 
 	host := addr
@@ -85,12 +86,12 @@ func (n *Tailnet) WhoIs(_ context.Context, addr string) (*apitype.WhoIsResponse,
 }
 
 // StatusWithoutPeers returns the node itself.
-func (n *Tailnet) StatusWithoutPeers(context.Context) (*ipnstate.Status, error) {
+func (n *Tailnet) StatusWithoutPeers(ctx context.Context) (*ipnstate.Status, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 
-	if n.Err != nil {
-		return nil, n.Err
+	if err := cmp.Or(ctx.Err(), n.Err); err != nil {
+		return nil, err
 	}
 
 	return &ipnstate.Status{Self: &ipnstate.PeerStatus{DNSName: "tsjit." + Domain + "."}}, nil
