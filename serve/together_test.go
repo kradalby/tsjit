@@ -500,7 +500,7 @@ func drawScene(t *rapid.T, m *model) scene {
 		t.Skip("too many wait")
 	}
 
-	if left := time.Until(a.until) - 6*time.Second; runs && left > 0 && rapid.IntRange(0, 2).Draw(t, "about to run out") == 0 {
+	if left := time.Until(a.until) - 6*time.Second; runs && left > 0 && rapid.IntRange(0, 7).Draw(t, "about to run out") == 0 {
 		// Hours of looking for changes cost real time.
 		m.leave()
 		time.Sleep(left) //nolint:forbidigo // synctest's clock

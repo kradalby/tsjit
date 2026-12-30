@@ -1823,9 +1823,9 @@ func (m *model) steps(t *testing.T) map[string]func(*rapid.T) {
 			{"look", 1, m.look},
 			{"levels", 1, m.levelsNow},
 			{"wait", 1, m.wait},
-			{"watch", 1, m.watch},
+			{"watch", 2, m.watch},
 			{"settle", 1, m.settle},
-			{"watch open", 1, m.watchOpen},
+			{"watch open", 2, m.watchOpen},
 		},
 		"time": {
 			{"wait moments", 1, func(t *rapid.T) { pass(t, 700*time.Millisecond, 30) }},
