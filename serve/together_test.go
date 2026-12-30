@@ -579,8 +579,9 @@ func (m *model) together(t *rapid.T) { //nolint:funlen // drawn, run and judged
 	operations := make([]operation, rapid.IntRange(2, 5).Draw(t, "operations"))
 	// Drawn before anything runs: rapid ends a history in a draw.
 	runs := make([]func(), len(operations))
+	able := slices.DeleteFunc(slices.Clone(people), func(person int) bool { return !before.may[person] })
 	// Chance rarely approves what one ask made while another ask still reads.
-	script := idle && len(operations) > 2 && slices.Contains(kinds, "ask") && rapid.Bool().Draw(t, "script")
+	script := idle && len(able) > 0 && len(operations) > 2 && slices.Contains(kinds, "ask") && rapid.Bool().Draw(t, "script")
 
 	for i := range operations {
 		o := &operations[i]
@@ -595,6 +596,7 @@ func (m *model) together(t *rapid.T) { //nolint:funlen // drawn, run and judged
 
 		if script && i < 3 {
 			o.kind = []string{"ask", "ask", "approve new"}[i]
+			o.person = able[0]
 			begin = time.Duration(i) * time.Second
 			d.left = [][]time.Duration{{0, 5 * time.Second}, {0, 0, d.left[0]}, nil}[i]
 		}

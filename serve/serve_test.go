@@ -1018,6 +1018,10 @@ func (m *model) closeForm(p place) url.Values {
 // wrong does something good, but for one thing that is wrong with it. Nothing
 // comes of it.
 func (m *model) wrong(t *rapid.T) {
+	if m.broken["lose GET"] {
+		t.Skip("time passes meanwhile, and changes things itself")
+	}
+
 	a := drawAsked(t, m)
 	person := drawAnswerer(t, m, a.level)
 	offer, offered := m.rights[a.device].request[a.level]
@@ -1087,18 +1091,20 @@ func (m *model) wrong(t *rapid.T) {
 	}
 
 	state := func() string {
-		var all []any
+		all := []any{m.notified.Load()}
+
 		for _, p := range m.places() {
-			attr, on := m.isOn(p)
-			all = append(all, p, attr, on)
+			if attr, on := m.isOn(p); on {
+				all = append(all, "\n", p, attr)
+			}
 		}
 
 		for _, a := range m.asked {
 			r, err := m.store.Get(a.id)
-			all = append(all, r, err)
+			all = append(all, "\n", r, err)
 		}
 
-		return fmt.Sprint(append(all, m.notified.Load()))
+		return fmt.Sprint(all...)
 	}
 	before := state()
 
