@@ -130,4 +130,9 @@ func TestAskers(t *testing.T) {
 	got, err = r.Askers(t.Context())
 	require.ErrorContains(t, err, "no answer")
 	require.Len(t, got, 1)
+
+	// Without the list, nobody may think that nothing is open.
+	n.Err = errors.New("tailscaled is gone")
+	_, err = r.Askers(t.Context())
+	require.ErrorIs(t, err, n.Err)
 }
