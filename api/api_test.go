@@ -398,7 +398,8 @@ func TestToolsAndInstructions(t *testing.T) {
 	})
 	require.Contains(t, res["instructions"], "A denial is final")
 	require.Contains(t, res["instructions"], `If the state is "waiting", it comes with a link`)
-	require.Contains(t, res["instructions"], `"https://`+host+`:8443/v1/requests/ID?wait=12h"`)
+	require.Contains(t, res["instructions"], `curl -s "https://`+host+`:8443/v1/requests/ID?wait=12h"`)
+	require.Contains(t, res["instructions"], "ends as soon as somebody answers")
 
 	names := map[string]string{}
 	schemas := map[string]string{}
@@ -463,12 +464,12 @@ func TestMessage(t *testing.T) {
 	at := time.Date(2027, 1, 4, 15, 2, 0, 0, time.UTC)
 
 	for state, want := range map[access.State]string{
-		access.StateWaiting: "Show this link to the user as the last thing you write: https://x/r/1. Then wait in the background, or end your turn.",
+		access.StateWaiting: `To be told when somebody answers, first run this in the background: curl -s "https://x:8443/v1/requests/k7m2q9xd?wait=12h". Then show this link to the user as the last thing you write: https://x/r/1`,
 		access.StateOpen:    "Approved: deploy is open on this device until 15:02 UTC. Try again. If it is refused, wait 10 seconds and try once more.",
 		access.StateDenied:  "Denied. Do not ask again before 15:02 UTC, and do not look for another way. Tell the user.",
 		access.StateExpired: "Nobody answered in 12 hours. Ask again only if the user still wants this.",
 		access.StateEnded:   "This access has ended. Ask again if you need more time.",
 	} {
-		require.Equal(t, want, message(access.Request{Level: "deploy", State: state, Until: at}, "https://x/r/1"))
+		require.Equal(t, want, message(access.Request{ID: "k7m2q9xd", Level: "deploy", State: state, Until: at}, "https://x/r/1", "https://x:8443"))
 	}
 }

@@ -90,7 +90,9 @@ MCP server tells every client how to ask, when to show the link, and to wait.
 | `POST /v1/requests`              | `request_access`  | the state, and a link if the request has an ID     |
 | `GET /v1/requests/{id}?wait=12h` | `wait_for_access` | the state, at once or when somebody answers        |
 
-The tool waits 50 seconds at most, and then the agent calls it again.
+An agent hears of the answer without asking again and again: it runs `curl` on the
+last call as a background task, which ends when somebody answers. Without background
+tasks it calls the tool, which waits 50 seconds at most, and then calls it again.
 
 ```console
 $ claude mcp add --transport http tsjit https://tsjit.example.ts.net:8443/mcp

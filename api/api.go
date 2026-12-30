@@ -36,8 +36,10 @@ const (
 const instructions = `This server gives this device more access for a short time, after a person approves.
 
 - Ask when a tool or a connection refuses you and names a level, or when list_levels shows the level that your task needs. Ask for one level, just before you need it, and give the real reason in one sentence. A person reads it.
-- request_access returns a state. If the state is "waiting", it comes with a link: show it to the user as the last thing you write, then call wait_for_access, or end your turn.
-- wait_for_access returns after 50 seconds at most. Call it again while the state is "waiting" and you have nothing else to do. To wait in the background, run: curl -s "%s/v1/requests/ID?wait=12h"
+- request_access returns a state. If the state is "waiting", it comes with a link and an ID. Do both of these:
+  1. Subscribe to the answer: run curl -s "%s/v1/requests/ID?wait=12h" as a background task that wakes you when it ends. It ends as soon as somebody answers, and prints the state. If it ends without one, call wait_for_access.
+  2. Show the link to the user as the last thing you write, and end your turn, or do other work.
+- If you have no background tasks, call wait_for_access. It returns after 50 seconds at most. Call it again while the state is "waiting".
 - When the state is "open", try again what was refused. The access is for every agent on this device and ends by itself. Check that the time left is enough before you start work that must not stop halfway.
 - A denial is final. Do not ask again, do not ask for another level instead and do not look for another way. Tell the user.`
 
@@ -289,7 +291,7 @@ func (s *server) request(ctx context.Context, in *RequestInput) (*RequestOutput,
 	r, err := s.Store.Ask(ctx, caller(ctx).Device, in.Body.Level, in.Body.Reason)
 	if errors.Is(err, access.ErrDenied) {
 		e := refusal(err)
-		e.Message = message(r, "")
+		e.Message = message(r, "", s.APIURL)
 
 		return nil, e
 	}
@@ -316,7 +318,7 @@ func (s *server) output(r access.Request) *RequestOutput {
 		out.Body.Link = Link(s.BaseURL + "/r/" + string(r.ID))
 	}
 
-	out.Body.Message = message(r, out.Body.Link)
+	out.Body.Message = message(r, out.Body.Link, s.APIURL)
 
 	return out
 }
@@ -346,13 +348,13 @@ func refusal(err error) *Error {
 	}
 }
 
-func message(r access.Request, link Link) string {
+func message(r access.Request, link Link, api string) string {
 	until := r.Until.UTC().Format("15:04 UTC")
 
 	switch r.State {
 	case access.StateWaiting:
-		return "Show this link to the user as the last thing you write: " + string(link) +
-			". Then wait in the background, or end your turn."
+		return `To be told when somebody answers, first run this in the background: curl -s "` + api + "/v1/requests/" + string(r.ID) +
+			`?wait=12h". Then show this link to the user as the last thing you write: ` + string(link)
 	case access.StateOpen:
 		end := " until " + until
 		if r.Until.IsZero() {
