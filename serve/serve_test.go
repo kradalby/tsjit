@@ -1972,6 +1972,11 @@ func (s slow) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 
 	time.Sleep(d.next()) //nolint:forbidigo // synctest's clock
+
+	if err := r.Context().Err(); err != nil {
+		return nil, err
+	}
+
 	resp, err := s.API.RoundTrip(r)
 	time.Sleep(d.next()) //nolint:forbidigo // synctest's clock
 
@@ -2332,8 +2337,21 @@ func TestAtTheSameTime(t *testing.T) {
 
 				ctx := context.WithValue(m.ctx, delaysKey{}, drawDelays(rt, i, fresh && i < 3))
 
+				// A tap is done, also if the phone leaves meanwhile.
+				isTap := slices.Contains([]string{"approve", "approve new", "deny", "close"}, o.kind)
+				leaves := isTap && rapid.Bool().Draw(rt, "phone leaves")
+				after := drawMoment(rt, "after")
+
 				runs[i] = func() {
 					time.Sleep(start) //nolint:forbidigo // synctest's clock
+
+					ctx, cancel := context.WithCancel(ctx)
+					defer cancel()
+
+					if leaves {
+						time.AfterFunc(after, cancel)
+					}
+
 					m.do(ctx, o, id, offer)
 				}
 			}
