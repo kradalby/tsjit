@@ -697,6 +697,30 @@ func TestClose(t *testing.T) {
 	require.Contains(t, f.get(t, phone, path).Body.String(), "is over")
 }
 
+// Somebody else has closed it by then, so it is wrong to say that it is open.
+func TestCloseWithARightThatWentAway(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		f.api.Set("nBox", "custom:jitDeploy", tailscaletest.Attribute{Value: true, Expiry: time.Now().Add(time.Hour)})
+
+		second := make(chan *httptest.ResponseRecorder, 1)
+		f.meanwhile = func() {
+			go func() { second <- f.post(t, phone, "/close", closeDeploy) }()
+
+			synctest.Wait()
+			f.tailnet.Update(func(n *tailscaletest.Tailnet) { n.Peers[1].Caps = nil })
+		}
+
+		require.Equal(t, http.StatusSeeOther, f.post(t, tablet, "/close", closeDeploy).Code)
+		require.False(t, f.isSet())
+
+		w := <-second
+		require.Equal(t, http.StatusConflict, w.Code)
+		require.Contains(t, w.Body.String(), "no longer allows")
+		require.NotContains(t, w.Body.String(), "still open")
+	})
+}
+
 func TestCloseThatMayHaveFailed(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newFixture(t)
