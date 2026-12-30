@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"flag"
 	"fmt"
 	"html"
 	"io"
@@ -15,6 +16,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -152,6 +154,8 @@ type waiter struct {
 	done  chan struct{}
 	code  int
 	body  string
+	// at is when it was over.
+	at time.Time
 }
 
 // sink is a browser's end of a stream, and the place for the log.
@@ -207,6 +211,8 @@ type model struct {
 	ctx  context.Context //nolint:containedctx // of the running tsjit
 
 	rights []rights
+	// policy guards the rights while things happen at the same time.
+	policy sync.Mutex
 	asked  []*asked
 	// approved holds the end of what a person opened.
 	approved map[place]time.Time
@@ -434,6 +440,10 @@ func (m *model) levelOf(p place) (access.Level, bool) {
 		}
 	}
 
+	return m.levelOfTried(p)
+}
+
+func (m *model) levelOfTried(p place) (access.Level, bool) {
 	if last, ok := m.tried[p]; ok && (last.until.IsZero() || time.Now().Before(last.until)) {
 		return last.level, true
 	}
@@ -512,9 +522,6 @@ func (a *asked) GoString() string { return fmt.Sprintf("%s by %d, %s", a.level, 
 // grant gives a device other rights, or a grant that is malformed.
 func (m *model) grant(t *rapid.T, device int) {
 	r := rights{request: map[access.Level]access.Offer{}}
-
-	var values []tailcfg.RawMessage
-
 	taken := map[access.Attribute]bool{}
 	malformed := rapid.IntRange(0, 11).Draw(t, "malformed") == 0
 
@@ -532,19 +539,14 @@ func (m *model) grant(t *rapid.T, device int) {
 			// Two levels may not share an attribute.
 			malformed = malformed || taken[o.Attr]
 			taken[o.Attr], r.request[l] = true, o
-
-			v, err := json.Marshal(policy.Grant{Request: map[access.Level]access.Offer{l: o}})
-			require.NoError(t, err)
-
-			values = append(values, tailcfg.RawMessage(v))
 		}
 
 		if rapid.IntRange(0, 3).Draw(t, "approve "+string(l)) > 0 {
 			r.approve = append(r.approve, l)
-			values = append(values, tailcfg.RawMessage(fmt.Sprintf(`{"approve":[%q]}`, l)))
 		}
 	}
 
+	values := r.grants()
 	if malformed {
 		r = rights{}
 
@@ -555,6 +557,24 @@ func (m *model) grant(t *rapid.T, device int) {
 
 	m.set(device, r, values)
 }
+
+// grants is what the policy says for these rights.
+func (r rights) grants() []tailcfg.RawMessage {
+	var values []tailcfg.RawMessage
+
+	for _, l := range slices.Sorted(maps.Keys(r.request)) {
+		o := r.request[l]
+		values = append(values, tailcfg.RawMessage(fmt.Sprintf(`{"request":{%q:{"attr":%q,"opens":%s,"max":%q}}}`, l, o.Attr, strconv.Quote(o.Opens), o.Max)))
+	}
+
+	for _, l := range r.approve {
+		values = append(values, tailcfg.RawMessage(fmt.Sprintf(`{"approve":[%q]}`, l)))
+	}
+
+	return values
+}
+
+func (m *model) give(device int, r rights) { m.set(device, r, r.grants()) }
 
 func (m *model) set(device int, r rights, values []tailcfg.RawMessage) {
 	if p := m.tailnet.Peers[device]; p.Addr == "" || p.Err != nil {
@@ -581,8 +601,9 @@ func (m *model) set(device int, r rights, values []tailcfg.RawMessage) {
 // cannot reports whether Tailscale fails calls with a method.
 func (m *model) cannot(method string) bool { return m.broken[method] || m.broken["lose "+method] }
 
-func (m *model) ask(t *rapid.T) {
-	device, level := drawDevice(t, m), drawLevel(t)
+func (m *model) ask(t *rapid.T) { m.askAs(t, drawDevice(t, m), drawLevel(t)) }
+
+func (m *model) askAs(t *rapid.T, device int, level access.Level) {
 	reason := secret + rapid.SampledFrom(hostile).Draw(t, "reason") + rapid.SampledFrom([]string{"", strings.Repeat("ø", 250)}).Draw(t, "more")
 	offer, offered := m.rights[device].request[level]
 	live := m.live(device, level)
@@ -896,7 +917,7 @@ func (m *model) halfOpen(t *rapid.T) {
 	}
 
 	m.reached["half open"]++
-	m.set(a.device, rights{approve: m.rights[a.device].approve}, m.approves(a.device))
+	m.give(a.device, rights{approve: m.rights[a.device].approve})
 
 	if rapid.Bool().Draw(t, "much later") {
 		m.leave()
@@ -905,16 +926,6 @@ func (m *model) halfOpen(t *rapid.T) {
 
 	m.index(t)
 	m.closeAs(t, p, drawAnswerer(t, m, a.level))
-}
-
-// approves is the grant of a device that may ask for nothing.
-func (m *model) approves(device int) []tailcfg.RawMessage {
-	var values []tailcfg.RawMessage
-	for _, l := range m.rights[device].approve {
-		values = append(values, tailcfg.RawMessage(fmt.Sprintf(`{"approve":[%q]}`, l)))
-	}
-
-	return values
 }
 
 // logged checks the last line about an answer: device, level and person.
@@ -1002,6 +1013,121 @@ func (m *model) closeAs(t *rapid.T, p place, person int) {
 
 func (m *model) closeForm(p place) url.Values {
 	return url.Values{"device": {string(m.tailnet.Peers[p.device].ID)}, "attr": {string(p.attr)}}
+}
+
+// wrong does something good, but for one thing that is wrong with it. Nothing
+// comes of it.
+func (m *model) wrong(t *rapid.T) {
+	a := drawAsked(t, m)
+	person := drawAnswerer(t, m, a.level)
+	offer, offered := m.rights[a.device].request[a.level]
+	form := url.Values{"for": {min(30*time.Minute, time.Duration(offer.Max)).String()}, "offer": {offer.Digest()}}
+	handler, method, path := m.h.Page, http.MethodPost, "/r/"+string(a.id)
+	contentType, body, site := "application/x-www-form-urlencoded", "", "same-origin"
+	junk := rapid.SampledFrom([]string{"", "0", "-30m", "31m", "13h", "1ns", "9999999h", "null", "%zz", "\x00", "'"})
+
+	if rapid.Bool().Draw(t, "to close") {
+		p, _ := drawOpen(t, m)
+		path, form = "/close", m.closeForm(p)
+	}
+
+	what := rapid.SampledFrom([]string{
+		"method", "value", "two times", "a time and a denial", "site", "type", "in the query", "person", "path", "request", "request",
+	}).Draw(t, "wrong")
+
+	switch what {
+	case "method":
+		method = rapid.SampledFrom([]string{http.MethodGet, http.MethodHead, http.MethodPut, http.MethodPatch, http.MethodDelete}).Draw(t, "method")
+	case "value":
+		// A good tap with an old offer changes the offer.
+		keys := []string{"for"}
+		if offered && a.offer == offer {
+			keys = append(keys, "offer")
+		}
+
+		if path == "/close" {
+			keys = []string{"device", "attr"}
+		}
+
+		form.Set(rapid.SampledFrom(keys).Draw(t, "key"), junk.Draw(t, "value"))
+	case "two times", "a time and a denial":
+		if path == "/close" {
+			t.Skip("a close has neither")
+		}
+
+		if what == "two times" {
+			form.Add("for", form.Get("for"))
+		} else {
+			form.Set("answer", "deny")
+		}
+	case "site":
+		site = "cross-site"
+	case "type":
+		contentType = "application/json"
+	case "in the query":
+		path, form = path+"?"+form.Encode(), nil
+	case "person":
+		person = drawDevice(t, m)
+		if m.mayAnswer(person, a.level) && person != a.device || path == "/close" {
+			t.Skip("they may")
+		}
+	case "path":
+		path += "/" + url.PathEscape(junk.Draw(t, "path"))
+	case "request":
+		handler, person, path, contentType = m.h.API, a.device, "/v1/requests", "application/json"
+		body = rapid.SampledFrom([]string{
+			`{"level":"nobody","reason":"x"}`, `{"level":null,"reason":"x"}`, `{"level":"deploy"}`, `{"level":"deploy","reason":""}`,
+			`{"level":"deploy","level":"elevated","reason":"x"}`, `{"level":"deploy","reason":"x","for":"2h"}`, `[]`, `null`, `{"level":"deploy"`,
+			`{"level":"deploy","reason":"` + strings.Repeat("x", 1<<20) + `"}`,
+		}).Draw(t, "body")
+	}
+
+	if body == "" {
+		body = form.Encode()
+	}
+
+	state := func() string {
+		var all []any
+		for _, p := range m.places() {
+			attr, on := m.isOn(p)
+			all = append(all, p, attr, on)
+		}
+
+		for _, a := range m.asked {
+			r, err := m.store.Get(a.id)
+			all = append(all, r, err)
+		}
+
+		return fmt.Sprint(append(all, m.notified.Load()))
+	}
+	before := state()
+
+	r := m.request(m.ctx, person, method, path, contentType, body)
+	r.Header.Set("Sec-Fetch-Site", site)
+
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, r)
+	require.True(t, w.Code < http.StatusInternalServerError || w.Code == http.StatusBadGateway && m.isUnknown(), "%d %s", w.Code, w.Body)
+	require.NotEqual(t, http.StatusSeeOther, w.Code, "it was taken for good")
+	require.Equal(t, before, state(), "%s %s %q changed something", method, path, body)
+	m.reached["wrong: "+what]++
+}
+
+// takeBack takes the rights of a device that has something open.
+func (m *model) takeBack(t *rapid.T) {
+	p, open := drawOpen(t, m)
+	if !open {
+		t.Skip("nothing is open")
+	}
+
+	// Mostly all of it, and then somebody looks.
+	if rapid.IntRange(0, 2).Draw(t, "other rights") == 0 {
+		m.grant(t, p.device)
+	} else {
+		m.give(p.device, rights{})
+	}
+
+	m.index(t)
 }
 
 // remove takes an attribute away in the admin console.
@@ -1172,7 +1298,7 @@ func (m *model) wait(t *rapid.T) {
 
 			rec := httptest.NewRecorder()
 			h.ServeHTTP(rec, r)
-			w.code, w.body = rec.Code, rec.Body.String()
+			w.code, w.body, w.at = rec.Code, rec.Body.String(), time.Now()
 		}()
 
 		synctest.Wait()
@@ -1387,7 +1513,12 @@ func (m *model) hear(t *rapid.T) {
 
 			// A list of what is open that Tailscale held up may still come.
 			lists := !slices.ContainsFunc(news, func(s string) bool { return !strings.Contains(s, `id="open"`) })
-			late := lists && !w.lost.IsZero() && !last.After(w.lost.Add(hold))
+			until := w.lost
+			if lists {
+				until = until.Add(hold)
+			}
+
+			late := !w.lost.IsZero() && !last.After(until)
 			require.True(t, late || m.mayLookAt(w.person, w.asked), "%s heard of it without a right", m.tailnet.Peers[w.person].Name)
 
 			if news = slices.DeleteFunc(news, w.ignores); len(news) > 0 {
@@ -1637,6 +1768,89 @@ func (m *model) check(t *rapid.T) {
 	m.log.buf.Reset()
 }
 
+var only = flag.String("steps", "", "groups of steps for the model, such as time,crash; without it, all")
+
+// steps are what can happen. A group runs alone with -steps, and always with
+// the answers, since nothing happens without them.
+func (m *model) steps(t *testing.T) map[string]func(*rapid.T) {
+	type step struct {
+		name   string
+		weight int
+		do     func(*rapid.T)
+	}
+
+	groups := map[string][]step{
+		"answers": {
+			{"ask", 3, m.ask},
+			{"approve", 3, m.approve},
+			{"open", 1, func(t *rapid.T) { m.open(t, drawPerson(t, m), drawAsked(t, m)) }},
+			{"deny", 1, m.deny},
+			{"close", 1, m.close},
+		},
+		"together": {{"together", 2, m.together}},
+		"wrong":    {{"wrong", 1, m.wrong}},
+		"policy": {
+			{"grant", 1, func(t *rapid.T) { m.grant(t, drawDevice(t, m)) }},
+			{"take back", 1, m.takeBack},
+			{"unknown", 1, m.unknown},
+		},
+		"trouble": {
+			{"break", 1, m.breakTailscale},
+			{"repair", 2, m.repairTailscale},
+			{"half open", 1, m.halfOpen},
+			{"mute", 1, func(*rapid.T) { m.mute = !m.mute }},
+		},
+		"outside": {
+			{"remove", 1, m.remove},
+			{"by hand", 1, m.setByHand},
+			{"move", 1, m.move},
+			{"leaves", 1, m.leaves},
+		},
+		"crash": {
+			{"crash", 1, m.crash},
+			{"restart", 1, func(t *rapid.T) { m.start(t) }},
+		},
+		"look": {
+			{"index", 1, m.index},
+			{"look", 1, m.look},
+			{"levels", 1, m.levelsNow},
+			{"wait", 1, m.wait},
+			{"watch", 1, m.watch},
+			{"settle", 1, m.settle},
+			{"watch open", 1, m.watchOpen},
+		},
+		"time": {
+			{"wait moments", 1, func(t *rapid.T) { pass(t, 700*time.Millisecond, 30) }},
+			{"wait minutes", 1, func(t *rapid.T) { pass(t, time.Minute, 60) }},
+			{"wait hours", 1, func(t *rapid.T) {
+				// Hours of looking for changes cost real time.
+				m.leave()
+				pass(t, time.Hour, 13)
+			}},
+			{"edge", 1, m.edge},
+		},
+	}
+
+	names := slices.Collect(maps.Keys(groups))
+	if *only != "" {
+		names = append(strings.Split(*only, ","), "answers")
+	}
+
+	steps := map[string]func(*rapid.T){"": m.check}
+
+	for _, name := range names {
+		require.Contains(t, groups, name)
+
+		for _, s := range groups[name] {
+			for i := range s.weight {
+				steps[strings.TrimSpace(s.name+strings.Repeat(" again", i))] = s.do
+			}
+		}
+	}
+
+	return steps
+}
+
 // Whatever people, agents, the policy, Tailscale and time do, and in any
 // order: nothing opens without a right, and nothing stays open too long.
 func TestNothingOpensWithoutARight(t *testing.T) {
@@ -1651,61 +1865,7 @@ func TestNothingOpensWithoutARight(t *testing.T) {
 				m.grant(rt, device)
 			}
 
-			rt.Repeat(map[string]func(*rapid.T){
-				"":      m.check,
-				"grant": func(t *rapid.T) { m.grant(t, drawDevice(t, m)) },
-				"take back": func(t *rapid.T) {
-					p, open := drawOpen(t, m)
-					if !open {
-						t.Skip("nothing is open")
-					}
-
-					// Mostly all of it, and then somebody looks.
-					if rapid.IntRange(0, 2).Draw(t, "other rights") == 0 {
-						m.grant(t, p.device)
-					} else {
-						m.set(p.device, rights{}, nil)
-					}
-
-					m.index(t)
-				},
-				"ask":          m.ask,
-				"ask again":    m.ask,
-				"ask and ask":  m.ask,
-				"approve":      m.approve,
-				"approve too":  m.approve,
-				"approve also": m.approve,
-				"open":         func(t *rapid.T) { m.open(t, drawPerson(t, m), drawAsked(t, m)) },
-				"half open":    m.halfOpen,
-				"deny":         m.deny,
-				"close":        m.close,
-				"remove":       m.remove,
-				"by hand":      m.setByHand,
-				"crash":        m.crash,
-				"move":         m.move,
-				"leaves":       m.leaves,
-				"index":        m.index,
-				"look":         m.look,
-				"levels":       m.levelsNow,
-				"wait":         m.wait,
-				"watch":        m.watch,
-				"settle":       m.settle,
-				"watch open":   m.watchOpen,
-				"unknown":      m.unknown,
-				"mute":         func(*rapid.T) { m.mute = !m.mute },
-				"break":        m.breakTailscale,
-				"repair":       m.repairTailscale,
-				"repair all":   m.repairTailscale,
-				"restart":      func(t *rapid.T) { m.start(t) },
-				"wait moments": func(t *rapid.T) { pass(t, 700*time.Millisecond, 30) },
-				"wait minutes": func(t *rapid.T) { pass(t, time.Minute, 60) },
-				"wait hours": func(t *rapid.T) {
-					// Hours of looking for changes cost real time.
-					m.leave()
-					pass(t, time.Hour, 13)
-				},
-				"edge": m.edge,
-			})
+			rt.Repeat(m.steps(t))
 		})
 	})
 
@@ -1929,7 +2089,7 @@ func (m *model) leaves(t *rapid.T) {
 	again.ID = tailcfg.StableNodeID(fmt.Sprintf("%s%d", again.ID, m.moves))
 
 	m.leave()
-	m.set(device, rights{}, nil)
+	m.give(device, rights{})
 	m.tail.Leave(m.tailnet.Peers[device].ID)
 	m.tailnet.Update(func(n *tailscaletest.Tailnet) {
 		n.Peers[device].Addr = ""
@@ -1944,589 +2104,4 @@ func (m *model) leaves(t *rapid.T) {
 
 	m.grant(t, len(m.rights)-1)
 	m.reached["left"]++
-}
-
-type delaysKey struct{}
-
-// delays are how long each call to Tailscale takes, before it does something
-// and after, for one operation.
-type delays struct {
-	mu   sync.Mutex
-	left []time.Duration
-}
-
-func (d *delays) next() time.Duration {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-
-	if len(d.left) == 0 {
-		return 0
-	}
-
-	next := d.left[0]
-	d.left = d.left[1:]
-
-	return next
-}
-
-// slow is a Tailscale that takes the time that the caller's context says.
-type slow struct{ *tailscaletest.API }
-
-func (s slow) RoundTrip(r *http.Request) (*http.Response, error) {
-	d, _ := r.Context().Value(delaysKey{}).(*delays)
-	if d == nil {
-		return s.API.RoundTrip(r)
-	}
-
-	time.Sleep(d.next()) //nolint:forbidigo // synctest's clock
-
-	if err := r.Context().Err(); err != nil {
-		return nil, err
-	}
-
-	resp, err := s.API.RoundTrip(r)
-	time.Sleep(d.next()) //nolint:forbidigo // synctest's clock
-
-	return resp, err
-}
-
-// world is what one request, one attribute and the rights of people come to
-// when everything happens one at a time.
-type world struct {
-	state access.State
-	by    tailcfg.UserID
-	on    bool
-	// again is the state of the newest request after the first.
-	again   access.State
-	offered bool
-	may     [5]bool
-	// busy means that an approval or a close was judged, and Tailscale has it
-	// now. Other answers wait for that.
-	busy bool
-}
-
-type operation struct {
-	kind   string
-	person int
-	start  time.Time
-	end    time.Time
-	got    string
-	// id is the request that an ask got.
-	id access.RequestID
-}
-
-// apply says what an operation answers in a world, and what is left.
-func (w world) apply(o operation, user tailcfg.UserID) (string, world) { //nolint:gocyclo // one case per rule
-	const yes, no = "yes", "no"
-
-	switch o.kind {
-	case "take right":
-		w.may[o.person] = false
-	case "give right":
-		w.may[o.person] = true
-	case "take offer":
-		w.offered = false
-	case "give offer":
-		w.offered = true
-	case "approve":
-		if !w.may[o.person] || !w.offered || w.state != access.StateWaiting && (w.state != access.StateDenied || w.by != user) {
-			return no, w
-		}
-
-		w.busy = true
-	case "approve done":
-		w.state, w.by, w.on, w.busy = access.StateOpen, user, true, false
-	case "approve new":
-		if !w.may[o.person] || !w.offered || w.again != access.StateWaiting {
-			return no, w
-		}
-
-		w.busy = true
-	case "approve new done":
-		w.again, w.on, w.busy = access.StateOpen, true, false
-	case "deny":
-		if !w.may[o.person] || w.state != access.StateWaiting {
-			return no, w
-		}
-
-		w.state, w.by = access.StateDenied, user
-	case "close":
-		if !w.may[o.person] || !w.offered && w.state != access.StateOpen && w.again != access.StateOpen {
-			return no, w
-		}
-
-		w.busy = true
-	case "close done":
-		w.on, w.busy = false, false
-		if w.state == access.StateOpen {
-			w.state = access.StateEnded
-		}
-
-		if w.again == access.StateOpen {
-			w.again = access.StateEnded
-		}
-	case "look":
-		return string(w.state), w
-	case "ask":
-		switch {
-		case !w.offered:
-			return no, w
-		case w.state == access.StateDenied:
-			return string(w.state), w
-		case w.state == access.StateWaiting, w.again == access.StateWaiting:
-			return string(access.StateWaiting), w
-		case w.on:
-			return string(access.StateOpen), w
-		}
-
-		w.again = access.StateWaiting
-
-		return string(access.StateWaiting), w
-	case "ask done":
-		return string(w.again), w
-	case "ask over":
-		return string(access.StateEnded), w
-	}
-
-	return yes, w
-}
-
-// explains reports whether the operations, one after another in some order that
-// keeps to their times, give their answers and end in a world.
-func (w world) explains(todo []operation, users func(int) tailcfg.UserID, end world) bool {
-	if len(todo) == 0 {
-		return w == end
-	}
-
-	for i, o := range todo {
-		if slices.ContainsFunc(todo, func(other operation) bool { return other.end.Before(o.start) }) {
-			continue
-		}
-
-		got, next := w.apply(o, users(o.person))
-		left := slices.Delete(slices.Clone(todo), i, i+1)
-
-		// It answers when people have heard of it, with how it stands then.
-		if o.kind == "ask" && next.again != w.again {
-			for j := range left {
-				if left[j].kind == "ask done" {
-					left[j].kind = "ask over"
-				}
-			}
-
-			o.kind, o.start = "ask done", o.end
-			if next.explains(append(left, o), users, end) {
-				return true
-			}
-
-			continue
-		}
-
-		// To close what somebody else has just closed is fine, and so is to
-		// hear that it is gone.
-		if got != o.got {
-			if o.kind != "close" || !w.may[o.person] || w.on {
-				continue
-			}
-
-			next = w
-		}
-
-		if w.busy && got == "yes" && slices.Contains([]string{"approve", "approve new", "deny", "close"}, o.kind) {
-			continue
-		}
-
-		if next.busy && !w.busy {
-			o.kind += " done"
-			left = append(left, o)
-		}
-
-		if next.explains(left, users, end) {
-			return true
-		}
-	}
-
-	return false
-}
-
-func (m *model) do(ctx context.Context, o *operation, id access.RequestID, offer access.Offer) {
-	yes := func(h http.Handler, method, path, contentType, body string) (int, string) {
-		w := httptest.NewRecorder()
-		h.ServeHTTP(w, m.request(ctx, o.person, method, path, contentType, body))
-
-		return w.Code, w.Body.String()
-	}
-	form := func(path string, v url.Values) {
-		status, _ := yes(m.h.Page, http.MethodPost, path, "application/x-www-form-urlencoded", v.Encode())
-
-		o.got = "no"
-		if status == http.StatusSeeOther {
-			o.got = "yes"
-		}
-	}
-	caps := func(device int, v string) {
-		o.got = "yes"
-
-		m.tailnet.Update(func(n *tailscaletest.Tailnet) {
-			n.Peers[device].Caps = tailcfg.PeerCapMap{policy.Cap: {tailcfg.RawMessage(v)}}
-		})
-	}
-	state := func(status int, body string) {
-		var got api.Request
-
-		switch _ = json.Unmarshal([]byte(body), &got); status {
-		case http.StatusOK:
-			o.got, o.id = string(got.State), got.ID
-		case http.StatusConflict:
-			o.got = string(access.StateDenied)
-		default:
-			o.got = "no"
-		}
-	}
-
-	o.start = time.Now()
-
-	switch o.kind {
-	case "take right":
-		caps(o.person, `{"approve":["elevated"]}`)
-	case "give right":
-		caps(o.person, `{"approve":["deploy"]}`)
-	case "take offer":
-		caps(0, `{}`)
-	case "give offer":
-		caps(0, `{"request":{"deploy":{"attr":"custom:jitDeploy","opens":"Things","max":"2h"}}}`)
-	case "approve":
-		form("/r/"+string(id), url.Values{"for": {"30m"}, "offer": {offer.Digest()}})
-	case "approve new":
-		o.got = "no"
-
-		_, page := m.get(o.person, "/") //nolint:contextcheck // reading takes no time
-		for _, link := range cardRE.FindAllStringSubmatch(page, -1) {
-			if link[1] != string(id) {
-				form("/r/"+link[1], url.Values{"for": {"30m"}, "offer": {offer.Digest()}})
-			}
-		}
-	case "deny":
-		form("/r/"+string(id), url.Values{"answer": {"deny"}})
-	case "close":
-		form("/close", m.closeForm(place{0, "custom:jitDeploy"}))
-	case "look":
-		state(yes(m.h.API, http.MethodGet, "/v1/requests/"+string(id), "", ""))
-	case "wait":
-		state(yes(m.h.API, http.MethodGet, "/v1/requests/"+string(id)+"?wait=2h", "", ""))
-	case "ask":
-		state(yes(m.h.API, http.MethodPost, "/v1/requests", "application/json", `{"level":"deploy","reason":"Because"}`))
-	}
-
-	o.end = time.Now()
-}
-
-// together runs everything at once, and waits for it.
-func together(runs []func()) {
-	var all sync.WaitGroup
-	for _, run := range runs {
-		all.Go(run)
-	}
-
-	all.Wait()
-}
-
-func drawMoment(t *rapid.T, what string) time.Duration {
-	return time.Duration(rapid.IntRange(0, 6).Draw(t, what)) * time.Second
-}
-
-// drawDelays returns the delays of operation i. If it is one of the first
-// three that make and approve a new request, the first one reads at once and
-// hears of it after the others.
-func drawDelays(t *rapid.T, i int, fresh bool) *delays {
-	switch {
-	case fresh && i == 0:
-		return &delays{left: []time.Duration{0, 5 * time.Second}}
-	case fresh && i == 1:
-		// People hear of it late.
-		return &delays{left: []time.Duration{0, 0, drawMoment(t, "tells")}}
-	case fresh:
-		return &delays{}
-	}
-
-	d := &delays{}
-	for range 5 {
-		d.left = append(d.left, drawMoment(t, "takes")+time.Duration(i+1)*100)
-	}
-
-	return d
-}
-
-// What people, agents and the policy do at the same time comes out as if they
-// did it one after another.
-func TestAtTheSameTime(t *testing.T) {
-	reached := map[string]int{}
-	offer := access.Offer{Attr: "custom:jitDeploy", Opens: "Things", Max: access.Duration(2 * time.Hour)}
-
-	rapid.Check(t, func(rt *rapid.T) {
-		rapid.SyncTest(rt, func(rt *rapid.T) {
-			m := newModel(rt, reached)
-			defer func() { m.stop() }()
-
-			users := func(person int) tailcfg.UserID { return m.tailnet.Peers[person].UserID }
-
-			var id access.RequestID
-
-			// one does an operation when nothing else happens.
-			w := world{state: access.StateWaiting}
-			one := func(kind string, person int) {
-				o := operation{kind: kind, person: person}
-				m.do(m.ctx, &o, id, offer)
-
-				var want string
-
-				want, w = w.apply(o, users(person))
-				require.Equal(rt, want, o.got, kind)
-
-				if w.busy {
-					o.kind += " done"
-					_, w = w.apply(o, users(person))
-				}
-			}
-
-			one("give offer", 0)
-
-			for _, person := range []int{2, 3, 4} {
-				one("give right", person)
-			}
-
-			var first api.Request
-
-			_, body := m.call(m.h.API, 0, http.MethodPost, "/v1/requests", "application/json", `{"level":"deploy","reason":"Because"}`)
-			require.NoError(rt, json.Unmarshal([]byte(body), &first), body)
-
-			id = first.ID
-
-			for _, kind := range rapid.SampledFrom([][]string{{}, {}, {"deny"}, {"approve"}, {"approve", "close"}, {"approve", "close"}, {"approve", "take offer"}}).Draw(rt, "before") {
-				one(kind, 3)
-			}
-
-			kinds := []string{"approve", "approve", "deny", "close", "close", "look", "ask", "ask", "approve new", "take right", "take right", "give right"}
-			changing := rapid.Bool().Draw(rt, "offers change")
-			if changing {
-				// The right to ask counts again at the tap, so an ask that is
-				// already under way may outlive it.
-				kinds = []string{"approve", "approve", "deny", "close", "close", "look", "take right", "take right", "take offer", "give offer"}
-			}
-
-			var (
-				before     = w
-				operations = make([]operation, rapid.IntRange(2, 5).Draw(rt, "operations"))
-				// Drawn before anything runs: rapid ends a history in a draw.
-				runs = make([]func(), len(operations))
-			)
-
-			// Chance rarely approves what one ask made while another ask still
-			// reads.
-			fresh := len(operations) > 2 && !changing && w.state == access.StateEnded && rapid.Bool().Draw(rt, "script")
-			if fresh {
-				operations[0], operations[1] = operation{kind: "ask"}, operation{kind: "ask"}
-				operations[2] = operation{kind: "approve new", person: 4}
-			}
-
-			for i := range operations {
-				o := &operations[i]
-				start := drawMoment(rt, "start") / 2
-
-				if fresh && i < 3 {
-					start = time.Duration(i) * time.Second
-				} else if o.kind = rapid.SampledFrom(kinds).Draw(rt, "kind"); o.kind != "look" && o.kind != "ask" {
-					o.person = rapid.SampledFrom([]int{4, 3, 2}).Draw(rt, "person")
-				}
-
-				// A little apart, so that a replay has the same order.
-				start += time.Duration(i + 1)
-
-				ctx := context.WithValue(m.ctx, delaysKey{}, drawDelays(rt, i, fresh && i < 3))
-
-				// A tap is done, also if the phone leaves meanwhile.
-				isTap := slices.Contains([]string{"approve", "approve new", "deny", "close"}, o.kind)
-				leaves := isTap && rapid.Bool().Draw(rt, "phone leaves")
-				// Later than the page has read the tap.
-				after := drawMoment(rt, "after") + 1
-
-				runs[i] = func() {
-					time.Sleep(start) //nolint:forbidigo // synctest's clock
-
-					ctx, cancel := context.WithCancel(ctx)
-					defer cancel()
-
-					if leaves {
-						time.AfterFunc(after, cancel)
-					}
-
-					m.do(ctx, o, id, offer)
-				}
-			}
-
-			together(runs)
-
-			end := world{state: "", offered: true}
-			_, end.on = m.isOn(place{0, "custom:jitDeploy"})
-
-			look := operation{kind: "look"}
-
-			// The rights are what the last changes left.
-			for person := range end.may {
-				c := m.tailnet.Peers[person].Caps[policy.Cap]
-				end.may[person] = len(c) > 0 && c[0] == `{"approve":["deploy"]}`
-			}
-
-			end.offered = m.tailnet.Peers[0].Caps[policy.Cap][0] != `{}`
-			if !end.offered {
-				one("give offer", 0)
-			}
-
-			m.do(m.ctx, &look, id, offer)
-			end.state = access.State(look.got)
-
-			answered, err := m.store.Get(id)
-			require.NoError(rt, err)
-
-			end.by = answered.AnsweredBy.ID
-
-			waiting := map[access.RequestID]bool{id: end.state == access.StateWaiting}
-
-			for _, o := range operations {
-				if o.id == "" || o.id == id {
-					continue
-				}
-
-				// The newest is the one that is not over, if there is one.
-				again := operation{kind: "look"}
-				m.do(m.ctx, &again, o.id, offer)
-				waiting[o.id] = again.got == string(access.StateWaiting)
-
-				if end.again == "" || end.again == access.StateEnded {
-					end.again = access.State(again.got)
-				}
-			}
-
-			maps.DeleteFunc(waiting, func(_ access.RequestID, waits bool) bool { return !waits })
-			require.LessOrEqual(rt, len(waiting), 1, "one request at a time: %v", operations)
-
-			for i, o := range operations {
-				reached[o.kind+" "+o.got]++
-
-				if slices.ContainsFunc(operations[i+1:], func(b operation) bool { return o.start.Before(b.end) && b.start.Before(o.end) }) {
-					reached["overlap"]++
-				}
-			}
-
-			require.True(rt, before.explains(operations, users, end), "no order explains it: from %+v\n%+v\nto %+v", before, operations, end)
-		})
-	})
-
-	t.Log("reached:", reached)
-}
-
-// An answer can start just before a request or a denial runs out, and end after
-// that. Whoever asks, waits or looks meanwhile must not hear that it is over,
-// and nobody is asked again for what then opens.
-func TestAnswerAcrossTheEnd(t *testing.T) {
-	reached := map[string]int{}
-	offer := access.Offer{Attr: "custom:jitDeploy", Opens: "Things", Max: access.Duration(2 * time.Hour)}
-
-	rapid.Check(t, func(rt *rapid.T) {
-		rapid.SyncTest(rt, func(rt *rapid.T) {
-			m := newModel(rt, reached)
-			defer func() { m.stop() }()
-
-			id := access.RequestID("")
-			do := func(kind string, person int) operation {
-				o := operation{kind: kind, person: person}
-				m.do(m.ctx, &o, id, offer)
-
-				return o
-			}
-
-			do("give offer", 0)
-			do("give right", 3)
-			do("give right", 4)
-
-			first := do("ask", 0)
-			id = first.id
-			life := 12 * time.Hour
-
-			denied := rapid.Bool().Draw(rt, "denied")
-			if denied {
-				require.Equal(rt, "yes", do("deny", 4).got)
-
-				life = time.Hour
-			}
-
-			if what := rapid.SampledFrom([]string{"", "", "", "lose POST", "lose GET", "endless"}).Draw(rt, "broken"); what != "" {
-				method, lose := strings.CutPrefix(what, "lose ")
-				m.tail.Lose(method, lose)
-				m.tail.Endless(!lose)
-			}
-
-			kinds := []string{"approve", "approve", "ask", "ask", "look", "wait", "wait", "deny"}
-			operations := make([]operation, rapid.IntRange(2, 6).Draw(rt, "operations"))
-			end := time.Now().Add(life)
-
-			// Drawn before anything runs: rapid ends a history in a draw.
-			runs := make([]func(), len(operations))
-
-			for i := range operations {
-				o := &operations[i]
-				o.kind = rapid.SampledFrom(kinds).Draw(rt, "kind")
-
-				if i == 0 {
-					o.kind = "approve"
-				}
-
-				if o.kind == "approve" || o.kind == "deny" {
-					o.person = rapid.SampledFrom([]int{4, 4, 3}).Draw(rt, "person")
-				}
-
-				start := time.Until(end) + drawMoment(rt, "start") - 4*time.Second + time.Duration(rapid.IntRange(-1, 1).Draw(rt, "a little"))
-				ctx := context.WithValue(m.ctx, delaysKey{}, drawDelays(rt, i+1, false))
-
-				runs[i] = func() {
-					time.Sleep(start) //nolint:forbidigo // synctest's clock
-
-					// Longer than any wait. Tailscale may never answer an ask.
-					limited, cancel := context.WithTimeout(ctx, 3*time.Hour)
-					defer cancel()
-
-					m.do(limited, o, id, offer)
-				}
-			}
-
-			together(runs)
-
-			opened := slices.ContainsFunc(operations, func(o operation) bool { return o.kind == "approve" && o.got == "yes" })
-			denied = denied || slices.ContainsFunc(operations, func(o operation) bool { return o.kind == "deny" && o.got == "yes" })
-			state := access.State(do("look", 0).got)
-			_, on := m.isOn(place{0, offer.Attr})
-
-			require.Equal(rt, opened, state == access.StateOpen, "%s %+v", state, operations)
-			require.Equal(rt, opened, on, "%+v", operations)
-
-			for _, o := range operations {
-				reached[fmt.Sprintf("denied=%t opened=%t %s %s", denied, opened, o.kind, o.got)]++
-
-				if !opened {
-					continue
-				}
-
-				require.True(rt, o.id == "" || o.id == id, "asked again for what opened: %+v", operations)
-				require.NotEqual(rt, string(access.StateExpired), o.got, "%+v", operations)
-				require.True(rt, denied || o.got != string(access.StateDenied), "%+v", operations)
-
-				// Who denied can still approve, and until then it is denied.
-				if o.kind == "wait" && o.got != string(access.StateDenied) {
-					require.Equal(rt, string(access.StateOpen), o.got, "%+v", operations)
-				}
-			}
-		})
-	})
-
-	t.Log("reached:", reached)
 }
