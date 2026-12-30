@@ -30,24 +30,14 @@ func documentNode(title, css string, c policy.Caller, body ...elem.Node) elem.No
 			elem.Meta(attrs.Props{attrs.Name: "htmx-config", attrs.Content: `{"includeIndicatorCSS":false}`}),
 			elem.Title(nil, elem.Text(title)),
 			elem.Link(attrs.Props{attrs.Rel: "stylesheet", attrs.Href: css}),
-			atOnce(htmxjs.Script()),
-			atOnce(htmxsse.Script()),
+			htmxjs.Script(),
+			htmxsse.Script(),
 		),
 		elem.Body(nil,
 			elem.Header(nil, elem.A(attrs.Props{attrs.Href: "/"}, elem.Text("tsjit")), who),
 			elem.Main(nil, body...),
 		),
 	)
-}
-
-// atOnce runs a script before the page is there. A deferred htmx does not wait
-// for the script of the streams, and then no stream connects.
-func atOnce(script elem.Node) elem.Node {
-	if e, ok := script.(*elem.Element); ok {
-		delete(e.Attrs, attrs.Defer)
-	}
-
-	return script
 }
 
 // liveNode shows the parts, and what the stream at path sends in their place.

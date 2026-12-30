@@ -230,9 +230,10 @@ func TestPageHeaders(t *testing.T) {
 	}
 }
 
-// A deferred htmx starts on its own as soon as it has loaded, and overlooks the
-// stream if the script for that is not there yet. The page is then never live.
-func TestScriptsLoadBeforeHTMXStarts(t *testing.T) {
+// The stream script must run after htmx has loaded and before htmx starts, or
+// the page is never live. htmxjs starts after every deferred script, but an
+// async one can still come late.
+func TestStreamScriptRunsBeforeHTMXStarts(t *testing.T) {
 	scripts := regexp.MustCompile(`<script[^>]*>`).FindAllString(newFixture(t).get(t, phone, "/").Body.String(), -1)
 
 	require.Len(t, scripts, 2)
@@ -240,7 +241,6 @@ func TestScriptsLoadBeforeHTMXStarts(t *testing.T) {
 	require.Contains(t, scripts[1], "hx-sse.min.js")
 
 	for _, script := range scripts {
-		require.NotContains(t, script, "defer")
 		require.NotContains(t, script, "async")
 	}
 }
