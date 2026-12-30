@@ -272,6 +272,8 @@ func newModel(t require.TestingT, reached map[string]int) *model {
 		log: &sink{}, reached: reached, seen: time.Now(),
 	}
 	m.rights = make([]rights, len(m.tailnet.Peers))
+	// Tailscale takes its time, and an access is over at its end all the same.
+	m.tail.Linger(time.Hour)
 	m.start(t)
 
 	return m
