@@ -196,14 +196,14 @@ func (a *API) attributes(w http.ResponseWriter, r *http.Request) {
 	device, key := tailcfg.StableNodeID(r.PathValue("device")), r.PathValue("key")
 
 	if message := a.refuse[r.Method]; message != "" {
-		write(w, http.StatusForbidden, map[string]string{"message": message})
+		refuse(w, http.StatusForbidden, message)
 
 		return
 	}
 
 	switch {
 	case a.gone[device]:
-		write(w, http.StatusNotFound, map[string]string{"message": "not found"})
+		refuse(w, http.StatusNotFound, "not found")
 
 		return
 	case r.Method == http.MethodGet && key == "":
@@ -212,14 +212,14 @@ func (a *API) attributes(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && strings.HasPrefix(key, "custom:"):
 		var attr Attribute
 		if err := json.UnmarshalRead(r.Body, &attr); err != nil {
-			write(w, http.StatusBadRequest, map[string]string{"message": "invalid request"})
+			refuse(w, http.StatusBadRequest, "invalid request")
 
 			return
 		}
 
 		// Bytes, whatever the message of the real API says.
 		if len(attr.Comment) > 200 {
-			write(w, http.StatusBadRequest, map[string]string{"message": "'comment' needs to be 200 characters or less"})
+			refuse(w, http.StatusBadRequest, "'comment' needs to be 200 characters or less")
 
 			return
 		}
@@ -233,7 +233,7 @@ func (a *API) attributes(w http.ResponseWriter, r *http.Request) {
 			a.set(device, key, attr)
 		}
 	default:
-		write(w, http.StatusNotFound, map[string]string{"message": "not found"})
+		refuse(w, http.StatusNotFound, "not found")
 
 		return
 	}
@@ -256,4 +256,8 @@ func write(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.MarshalWrite(w, body) //nolint:errchkjson // a fake
+}
+
+func refuse(w http.ResponseWriter, status int, message string) {
+	write(w, status, map[string]string{"message": message})
 }
