@@ -21,6 +21,7 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+	"unicode/utf8"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
@@ -827,12 +828,18 @@ func (m *model) approveAs(t *rapid.T, a *asked, person int) { //nolint:gocyclo /
 		require.False(t, attr.Expiry.After(start.Add(length)), "longer than the button said")
 		require.WithinDuration(t, start.Add(length), attr.Expiry, time.Second)
 
-		comment := []rune(m.tailnet.Peers[person].User + ": " + a.reason)
+		comment := m.tailnet.Peers[person].User + ": " + a.reason
 		if len(comment) > 200 {
-			comment = append(comment[:199], '…')
-		}
+			require.LessOrEqual(t, len(attr.Comment), 200)
+			require.Greater(t, len(attr.Comment), 200-utf8.UTFMax)
+			require.True(t, utf8.ValidString(attr.Comment))
 
-		require.Equal(t, string(comment), attr.Comment)
+			start, cut := strings.CutSuffix(attr.Comment, "…")
+			require.True(t, cut, attr.Comment)
+			require.True(t, strings.HasPrefix(comment, start), attr.Comment)
+		} else {
+			require.Equal(t, comment, attr.Comment)
+		}
 		m.endOpen(p)
 		a.state, a.by, a.until, a.offer = access.StateOpen, user, attr.Expiry, offer
 		m.approved[p], m.tried[p] = attr.Expiry, tried{a.level, attr.Expiry}

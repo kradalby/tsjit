@@ -211,8 +211,15 @@ func (a *API) attributes(w http.ResponseWriter, r *http.Request) {
 		delete(a.devices[device], key)
 	case r.Method == http.MethodPost && strings.HasPrefix(key, "custom:"):
 		var attr Attribute
-		if err := json.UnmarshalRead(r.Body, &attr); err != nil || len([]rune(attr.Comment)) > 200 {
+		if err := json.UnmarshalRead(r.Body, &attr); err != nil {
 			write(w, http.StatusBadRequest, map[string]string{"message": "invalid request"})
+
+			return
+		}
+
+		// Bytes, whatever the message of the real API says.
+		if len(attr.Comment) > 200 {
+			write(w, http.StatusBadRequest, map[string]string{"message": "'comment' needs to be 200 characters or less"})
 
 			return
 		}

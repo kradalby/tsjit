@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/clientcredentials"
@@ -13,7 +14,7 @@ import (
 	"tailscale.com/tailcfg"
 )
 
-// maxComment is the API's limit.
+// maxComment is the API's limit. It counts bytes, though it says characters.
 const maxComment = 200
 
 // loginTimeout is short, because the first login may take two tries, and all
@@ -121,8 +122,13 @@ func (t *Tailscale) Set(ctx context.Context, d tailcfg.StableNodeID, a Attribute
 		return fmt.Errorf("%w: attribute %s without an end", ErrInvalid, a)
 	}
 
-	if c := []rune(comment); len(c) > maxComment {
-		comment = string(c[:maxComment-1]) + "…"
+	if len(comment) > maxComment {
+		end := maxComment - len("…")
+		for !utf8.RuneStart(comment[end]) {
+			end--
+		}
+
+		comment = comment[:end] + "…"
 	}
 
 	err := t.devices.SetPostureAttribute(ctx, string(d), string(a), tailscale.DevicePostureAttributeRequest{

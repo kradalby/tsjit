@@ -34,7 +34,7 @@ func TestTailscaleSetGetDelete(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, true, set.Value)
 	require.True(t, set.Expiry.Equal(until))
-	require.Len(t, []rune(set.Comment), 200)
+	require.Equal(t, "Ada: "+strings.Repeat("ø", 96)+"…", set.Comment)
 
 	got, err := ts.Get(t.Context(), "n1")
 	require.NoError(t, err)
