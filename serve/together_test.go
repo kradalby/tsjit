@@ -511,7 +511,13 @@ func drawScene(t *rapid.T, m *model) scene {
 	soon := time.Now().Add(15 * time.Minute)
 	s.was, _ = m.isOn(s.place)
 
-	for _, end := range []time.Time{m.tried[s.place].until, s.was.Expiry} {
+	ends := []time.Time{m.tried[s.place].until, s.was.Expiry}
+	if a.now() == access.StateOpen {
+		// tsjit may still know an earlier end than somebody has set since.
+		ends = append(ends, a.until)
+	}
+
+	for _, end := range ends {
 		if time.Now().Before(end) && end.Before(soon) {
 			t.Skip("it ends meanwhile")
 		}
