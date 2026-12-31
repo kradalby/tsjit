@@ -606,7 +606,7 @@ func (m *model) cannot(method string) bool { return m.broken[method] || m.broken
 func (m *model) ask(t *rapid.T) { m.askAs(t, drawDevice(t, m), drawLevel(t)) }
 
 func (m *model) askAs(t *rapid.T, device int, level access.Level) {
-	reason := secret + rapid.SampledFrom(hostile).Draw(t, "reason") + rapid.SampledFrom([]string{"", strings.Repeat("ø", 250)}).Draw(t, "more")
+	reason := secret + rapid.SampledFrom(hostile).Draw(t, "reason") + rapid.SampledFrom([]string{"", strings.Repeat("ø", 250), strings.Repeat("ø", 120)}).Draw(t, "more")
 	offer, offered := m.rights[device].request[level]
 	live := m.live(device, level)
 	p := place{device, offer.Attr}
